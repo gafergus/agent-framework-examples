@@ -14,7 +14,7 @@ differences you see come from the architecture.
 |---|---|---|---|
 | `react` | ReAct: Thought → Action → Observation loop | 1 | Hand-written loop |
 | `mrkl` | MRKL: LLM router + expert modules | 1 | Hand-written |
-| `cot` | Chain-of-thought: plan up front, reason before each step | 1 | Hand-written |
+| `cot` | Chain-of-thought: plan up front, analyse each step before it runs | 1 | Hand-written |
 | `multi` | Orchestrator delegating to specialists via native tool use | 5 | Hand-written tool-use loop |
 | `react-team` | ReAct supervisor delegating to ReAct workers | 5 | Plain Python, no framework |
 | `react-team-langgraph` | The same ReAct team | 5 | LangGraph `StateGraph` with subgraphs |
@@ -146,10 +146,16 @@ inserting data processing before visualization. The modules mix symbolic code (d
 with neural experts (domain knowledge, choice of map style). *Karpas et al., 2022.*
 
 **Chain-of-thought** ([`cot.py`](agent_frameworks/cot.py)). The model writes the whole plan
-before touching data, in a parseable `Step n [operation]: title` format. It then reasons
-explicitly before each step and runs the steps in order, stopping at the first error. The
-reasoning for the map step sets the map style, and the run ends with a reflection.
-*Wei et al., 2022.*
+before touching data, in a parseable `Step n [operation]: title` format. Before each step it
+writes a short analysis (what must be true first, what could go wrong, how to check the result),
+then runs the step, stopping at the first error. The analysis of the map step sets the map
+style, and the run ends with a reflection. *Wei et al., 2022.*
+
+The prompts ask for an analysis of each step, not for the model to "state its reasoning". Current
+Claude models decline requests to reveal their internal reasoning (refusal category
+`reasoning_extraction`), and an early version of this agent failed that way on every run. The
+written analysis is still the chain-of-thought pattern: visible intermediate text that the next
+step builds on.
 
 ## Comparing them
 
@@ -164,9 +170,44 @@ It saves `metrics.json`, a bar chart of the metrics and a side-by-side image of 
 under `agent_results/<timestamp>/`. Results vary from run to run, because the agents choose
 their own map styles.
 
-What to expect: the single agents make the fewest calls. The multi-agent teams make more,
-because every delegation is a separate conversation and the reviewer adds a round. In return
-each context stays small, and a second agent checks the output before the team finishes.
+### Results from one run
+
+One run on 16 December 2026 with `claude-opus-5-5` and the bundled population snapshot. Your
+numbers will differ, because the agents choose their own steps and styles.
+
+| Framework | Map | Seconds | LLM calls | Input tokens | Output tokens | Style chosen | Review |
+|---|---|---|---|---|---|---|---|
+| ReAct | yes | 12.9 | 5 | 3,291 | 832 | quantiles, 7 classes | none |
+| MRKL | yes | 12.5 | 3 | 656 | 1,028 | Fisher–Jenks, 6 classes, log scale | none |
+| Chain-of-thought | yes | 97.6 | 7 | 2,097 | 8,605 | quantiles, 5 classes | self-reflection |
+| Multi-agent | yes | 44.5 | 14 | 19,168 | 3,372 | quantiles, 5 classes | approved, first pass |
+| ReAct team (custom) | yes | 54.3 | 16 | 17,755 | 4,535 | quantiles, 5 classes | approved, first pass |
+| ReAct team (LangGraph) | yes | 57.7 | 16 | 18,428 | 4,787 | quantiles, 5 classes | approved, first pass |
+
+All six used the `YlOrRd` colormap.
+
+![The six maps from this run](docs/images/comparison_maps.png)
+
+What the run shows:
+
+- **Single agents are cheap.** MRKL makes three calls, because its router plans once and the
+  modules are code. ReAct needs one call per action.
+- **Chain-of-thought costs output tokens, not calls.** It writes an analysis before every step,
+  so it produced ten times the output of ReAct and took the longest.
+- **The teams cost 5 to 6 times the input tokens of ReAct.** Every delegation is a fresh
+  conversation that must restate what it needs. In return, a second agent checked each map
+  against facts that the tools report: class ranges, states per class, title, legend and
+  projection.
+- **The two ReAct teams behave the same.** They share prompts and tools and differ only in
+  orchestration (Python loops against a LangGraph `StateGraph`). Their calls and tokens are
+  within 6% of each other. LangGraph buys a graph you can draw and checkpoint, not different
+  decisions.
+- **Teams need to know their limits.** In an earlier run the supervisors asked for work no tool
+  could do (square miles, dropping DC, new titles), and the reviewers could not confirm features
+  that the map always has. The two ReAct teams took 29 and 32 calls and about 190 seconds, and
+  one ended without approval. Listing each worker's actions and the map's fixed features in the
+  prompts, and giving the reviewer a full description of the map, brought both down to 16 calls
+  and an approval on the first pass.
 
 ![Population density by state](docs/images/us_population_density.png)
 
@@ -225,7 +266,7 @@ agent_frameworks/
   __main__.py               the map-agents CLI
   data/                     bundled ACS 2022 population snapshot
 tests/                      offline suite + opt-in live tests
-docs/images/                example map
+docs/images/                reference map and the maps from one comparison run
 ```
 
 ## License

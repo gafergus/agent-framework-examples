@@ -25,7 +25,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .census import STYLE_FORMAT, CensusToolkit, MapStyle, density_summary, parse_map_style
+from .census import (
+    MAP_FIXED_FEATURES,
+    STYLE_FORMAT,
+    CensusToolkit,
+    MapStyle,
+    density_summary,
+    describe_map,
+    parse_map_style,
+)
 
 DEFAULT_TASK = (
     "Produce a reviewed choropleth map of population density for the contiguous US states, "
@@ -36,29 +44,34 @@ WORKERS: dict[str, dict[str, Any]] = {
     "data_engineer": {
         "role": "loads raw population and boundary data into the shared workspace",
         "actions": {
-            "fetch_census_data": "Load ACS 2022 population by state into 'population'.",
-            "fetch_boundaries": "Load US state boundary polygons into 'boundaries'.",
+            "fetch_census_data": "Load ACS 2022 5-year total population for all 50 states, DC "
+            "and Puerto Rico (FIPS code, name, population) into 'population'. No filters.",
+            "fetch_boundaries": "Load the Census 1:20M state boundary polygons (FIPS code, "
+            "postal code, name, land area ALAND) into 'boundaries'. No filters.",
         },
     },
     "gis_analyst": {
         "role": "computes population density for the contiguous states and describes it",
         "actions": {
-            "compute_density": "Join population to boundaries, compute people per sq km of "
-            "land for the contiguous states (AK, HI, PR left off), store as 'density'.",
+            "compute_density": "Join 'population' to 'boundaries' on FIPS code, divide by "
+            "land area (ALAND) to get people per sq km, keep the 48 contiguous states plus "
+            "DC (AK, HI, PR left off), store as 'density'. Takes no options.",
             "summarize_density": "Report statistics and the densest and sparsest states.",
         },
     },
     "cartographer": {
         "role": "chooses the map style and renders the choropleth",
         "actions": {
-            "create_map": "Render 'density' as a choropleth and store it as 'map'. Put the "
-            "style lines after the Action line.",
+            "create_map": "Render 'density' as a choropleth and store it as 'map', replacing "
+            "any earlier render. The only settings are colormap, scheme, classes and "
+            "log_scale; put them on lines after the Action line.",
         },
     },
     "reviewer": {
         "role": "inspects the rendered map and approves it or asks for a revision",
         "actions": {
-            "inspect_map": "Facts about the rendered map: style, states drawn, data summary.",
+            "inspect_map": "Facts about the rendered map: title, legend, projection, source "
+            "note, style, class value ranges, states per class and a data summary.",
         },
     },
 }
@@ -72,7 +85,10 @@ SUPERVISOR_SYSTEM = (
     "get back is that teammate's report. Teammates cannot see each other's reports, so put "
     "everything a teammate needs into its instruction. After the map exists, have the reviewer "
     "check it; if the verdict is REVISE, send the feedback to the cartographer and review again "
-    "(at most two revisions). Finish when the reviewer approves."
+    "(at most two revisions). Finish when the reviewer approves.\n\n"
+    "A teammate can do only its listed actions, and none of them take options beyond those "
+    "described. Never ask for work no action can do, such as other units, other filters, "
+    "other file names or extra checks. " + MAP_FIXED_FEATURES
 )
 
 SUPERVISOR_PROMPT = """Task: {task}
@@ -119,14 +135,21 @@ Action: <one action name>
 {extra}"""
 
 REVIEWER_EXTRA = (
-    "When you finish, the Answer must judge whether the style shows the distribution well "
-    "(a skewed distribution needs quantiles, natural breaks or a log scale; a sequential "
-    "colormap; 5-7 classes) and end with 'VERDICT: APPROVE' or 'VERDICT: REVISE: <change>'."
+    "Judge only the four settings the cartographer controls: does the style show the "
+    "distribution well (a skewed distribution needs quantiles, natural breaks or a log scale; "
+    "a sequential colormap; 5-7 classes; no class nearly empty)? " + MAP_FIXED_FEATURES + " "
+    "Do not ask for anything outside the four settings. When you finish, end the Answer with "
+    "'VERDICT: APPROVE' or 'VERDICT: REVISE: <new colormap, scheme, classes or log_scale>'."
 )
 
 
 def team_listing() -> str:
-    return "\n".join(f"- {name}: {spec['role']}" for name, spec in WORKERS.items())
+    """Each teammate with its exact actions, so the supervisor asks only for possible work."""
+    lines = []
+    for name, spec in WORKERS.items():
+        lines.append(f"- {name}: {spec['role']}. Actions:")
+        lines += [f"    - {action}: {desc}" for action, desc in spec["actions"].items()]
+    return "\n".join(lines)
 
 
 def worker_system(name: str) -> str:
@@ -237,17 +260,27 @@ class TeamTools:
         if action == "fetch_census_data":
             df = self.toolkit.fetch_population()
             self.artifacts["population"] = df
-            return f"Stored 'population': {len(df)} rows ({df.attrs.get('source', 'census')})."
+            return (
+                f"Stored 'population': {len(df)} rows (50 states, DC, PR) with columns "
+                f"{', '.join(df.columns)}; source: {df.attrs.get('source', 'census')}."
+            )
         if action == "fetch_boundaries":
             gdf = self.toolkit.fetch_boundaries()
             self.artifacts["boundaries"] = gdf
-            return f"Stored 'boundaries': {len(gdf)} polygons."
+            has_aland = "ALAND" in gdf.columns
+            return (
+                f"Stored 'boundaries': {len(gdf)} polygons, CRS {gdf.crs}, land area field "
+                f"ALAND {'present' if has_aland else 'missing'}."
+            )
         if action == "compute_density":
             gdf = self.toolkit.compute_density(
                 self._need("population", "data_engineer"), self._need("boundaries", "data_engineer")
             )
             self.artifacts["density"] = gdf
-            return f"Stored 'density' for {len(gdf)} states."
+            return (
+                f"Stored 'density' for {len(gdf)} units (contiguous states plus DC; AK, HI, PR "
+                f"left off), people per sq km of land area. {density_summary(gdf)}"
+            )
         if action == "summarize_density":
             gdf = self._need("density", "gis_analyst")
             ranked = gdf.sort_values("density", ascending=False)
@@ -263,12 +296,6 @@ class TeamTools:
         if action == "inspect_map":
             path = Path(self._need("map", "cartographer"))
             gdf = self._need("density", "gis_analyst")
-            return json.dumps(
-                {
-                    "file_exists": path.exists(),
-                    "style": self.artifacts["map_style"].as_dict(),
-                    "states_drawn": len(gdf),
-                    "density_summary": density_summary(gdf),
-                }
-            )
+            facts = describe_map(gdf, self.artifacts["map_style"])
+            return json.dumps({"file_exists": path.exists(), **facts})
         raise ValueError(f"Unhandled action {action}")

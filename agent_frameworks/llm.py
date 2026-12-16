@@ -111,7 +111,9 @@ class LLM:
             self.usage.output_tokens += getattr(usage, "output_tokens", 0) or 0
 
         if response.stop_reason == "refusal":
-            raise LLMError("The model declined the request (stop_reason=refusal).")
+            details = getattr(response, "stop_details", None)
+            category = getattr(details, "category", None) or "unspecified"
+            raise LLMError(f"The model declined the request (refusal category: {category}).")
         return response
 
     def ask(self, system: str, prompt: str, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:

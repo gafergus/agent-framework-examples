@@ -39,7 +39,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .census import COLORMAPS, SCHEMES, CensusToolkit, MapStyle, density_summary
+from .census import (
+    COLORMAPS,
+    MAP_FIXED_FEATURES,
+    SCHEMES,
+    CensusToolkit,
+    MapStyle,
+    density_summary,
+    describe_map,
+)
 from .llm import LLM, text_of
 from .trace import AgentResult, Trace
 
@@ -217,10 +225,8 @@ class MultiAgentTeam:
                 "file": str(path),
                 "file_exists": path.exists(),
                 "file_kb": round(path.stat().st_size / 1024, 1) if path.exists() else 0,
-                "style": style.as_dict(),
-                "states_drawn": len(gdf),
                 "excluded_states": self.workspace.artifacts.get("excluded_states", []),
-                "density_summary": density_summary(gdf),
+                **describe_map(gdf, style),
             }
         )
 
@@ -285,7 +291,8 @@ class MultiAgentTeam:
                 "You are the cartographer on a mapping team. Choose a colormap, a "
                 "classification scheme, a class count and whether to use a log scale that "
                 "suit the data you are told about, then render the map. If you receive review "
-                "feedback, address it in the new render." + footer,
+                "feedback, address it in the new render with those four settings; nothing else "
+                "about the map can change. " + MAP_FIXED_FEATURES + footer,
                 [
                     Tool(
                         "render_map",
@@ -311,8 +318,9 @@ class MultiAgentTeam:
                 "You are the reviewer on a mapping team. Inspect the map and judge whether its "
                 "style communicates the density distribution well (a heavily skewed "
                 "distribution needs quantiles, natural breaks or a log scale; a sequential "
-                "colormap; 5-7 classes). End your reply with one line: 'VERDICT: APPROVE' or "
-                "'VERDICT: REVISE: <specific change>'.",
+                "colormap; 5-7 classes). Ask only for changes to the four style settings "
+                "(colormap, scheme, classes, log_scale). " + MAP_FIXED_FEATURES + " End your "
+                "reply with one line: 'VERDICT: APPROVE' or 'VERDICT: REVISE: <specific change>'.",
                 [
                     Tool(
                         "inspect_map",
@@ -347,7 +355,10 @@ class MultiAgentTeam:
         return f"Report from {agent}:\n{report}\n\nWorkspace artifacts: {self.workspace.listing()}"
 
     def _orchestrator_system(self) -> str:
-        team = "\n".join(f"- {s.name}: {s.role}" for s in self.specialists.values())
+        team = "\n".join(
+            f"- {s.name}: {s.role} Tools: {', '.join(t.name for t in s.tools)}."
+            for s in self.specialists.values()
+        )
         return (
             "You are the orchestrator of a mapping team. You do not touch data yourself; you "
             "delegate. Your team:\n"
@@ -360,7 +371,9 @@ class MultiAgentTeam:
             "pass the feedback to the cartographer and review again (at most two revisions).\n"
             f"- You have at most {self.max_delegations} delegations.\n"
             "- When the reviewer approves, stop calling tools and reply to the user with the "
-            "final summary."
+            "final summary.\n"
+            "- A specialist can do only what its tools do. Never ask for work no tool can do.\n\n"
+            + MAP_FIXED_FEATURES
         )
 
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:

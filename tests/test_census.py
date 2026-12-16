@@ -11,6 +11,7 @@ from agent_frameworks.census import (
     MapStyle,
     compute_density,
     density_summary,
+    describe_map,
     fetch_boundaries,
     fetch_population,
     load_population_snapshot,
@@ -264,3 +265,18 @@ def test_plot_choropleth_caps_classes_at_distinct_values(tmp_path):
     gdf = compute_density(make_population(), make_boundaries()).head(3)
     path = plot_choropleth(gdf, tmp_path / "small.png", MapStyle(classes=9))
     assert path.exists()
+
+
+@pytest.mark.parametrize("log_scale", [False, True])
+def test_describe_map_reports_what_a_reviewer_can_check(log_scale):
+    gdf = compute_density(make_population(), make_boundaries())
+    style = MapStyle(colormap="viridis", scheme="quantiles", classes=3, log_scale=log_scale)
+    facts = describe_map(gdf, style)
+    assert facts["units_drawn"] == len(gdf)
+    assert facts["style"] == style.as_dict()
+    assert sum(facts["states_per_class"]) == len(gdf)
+    bounds = facts["class_upper_bounds_people_per_sq_km"]
+    assert bounds == sorted(bounds)
+    # Bounds are in people per sq km even when classes are cut on a log scale.
+    assert bounds[-1] == pytest.approx(gdf["density"].max(), rel=0.01)
+    assert facts["source_note"] == census.SOURCE_NOTE

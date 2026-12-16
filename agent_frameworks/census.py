@@ -286,6 +286,44 @@ def _draw(data, column: str, style: MapStyle, classes: int, legend_title: str, a
     )
 
 
+# What every rendered map already has, whatever style an agent picks. Agents are told
+# this so that they do not ask for changes no tool can make.
+MAP_FIXED_FEATURES = (
+    "Every map already has, with no setting needed: the title 'US Population Density by "
+    "State'; a legend listing each class's value range, titled 'People per sq km' (or "
+    "'log10(people per sq km)' when log scale is on), with density per sq km of land area; "
+    "the source note 'US Census Bureau, ACS 2022 5-year'; an equal-area projection "
+    "(EPSG:5070); light grey state borders. It shows the 48 contiguous states plus DC "
+    "(Alaska, Hawaii and Puerto Rico are left off). Units are always people per sq km. Only "
+    "colormap, classification scheme, number of classes and log scale can be changed."
+)
+
+
+def describe_map(gdf: gpd.GeoDataFrame, style: MapStyle) -> dict[str, object]:
+    """Everything a reviewer can check about a map without seeing the image."""
+    import mapclassify
+
+    style = style.validated()
+    values = np.log10(gdf["density"]) if style.log_scale else gdf["density"]
+    classes = min(style.classes, values.nunique())
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Numba not installed")
+        classifier = getattr(mapclassify, SCHEMES[style.scheme])(values.to_numpy(), k=classes)
+    bounds = 10 ** np.asarray(classifier.bins) if style.log_scale else classifier.bins
+    return {
+        "title": "US Population Density by State",
+        "legend_title": "log10(people per sq km)" if style.log_scale else "People per sq km",
+        "projection": EQUAL_AREA_CRS,
+        "source_note": SOURCE_NOTE,
+        "style": style.as_dict(),
+        "class_upper_bounds_people_per_sq_km": [round(float(b), 1) for b in bounds],
+        "states_per_class": [int(c) for c in classifier.counts],
+        "units_drawn": int(len(gdf)),
+        "includes_dc": bool("DC" in set(gdf.get("STUSPS", []))),
+        "density_summary": density_summary(gdf),
+    }
+
+
 # --------------------------------------------------------------------------- toolkit
 
 
