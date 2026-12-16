@@ -1,0 +1,213 @@
+"""Chain-of-thought: plan every step up front, reason before each, run in order.
+
+The agent asks the model for a full plan before touching any data, then for each
+step writes explicit reasoning and executes the step. Unlike ReAct it does not
+re-plan from observations: the chain is linear and stops at the first error. The
+reasoning is the point. It is logged in full, and the reasoning for the map step
+is what sets the map style.
+
+Wei et al., "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models" (2022).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .census import STYLE_FORMAT, CensusToolkit, MapStyle, density_summary, parse_map_style
+from .llm import LLM
+from .trace import AgentResult, Trace
+
+DEFAULT_TASK = (
+    "Create a choropleth map of population density for the contiguous US states, using an "
+    "appropriate colour scheme and classification method."
+)
+
+OPERATIONS = {
+    "fetch_census_data": "load population by state",
+    "fetch_boundaries": "load state boundary polygons",
+    "compute_density": "join the two and compute people per sq km",
+    "create_map": "choose a style and render the choropleth",
+    "analyze": "reasoning only, no code runs",
+}
+# Executable operations, in the only order that works.
+REQUIRED_ORDER = ["fetch_census_data", "fetch_boundaries", "compute_density", "create_map"]
+
+SYSTEM = (
+    "You are a careful data scientist who reasons step by step. You state your reasoning "
+    "explicitly before acting."
+)
+
+PLAN_PROMPT = """Task: {task}
+
+Break the task into 4-6 steps. Each step uses exactly one operation:
+{operations}
+
+Write each step as:
+Step <n> [<operation>]: <title>
+Reasoning: <why this step is needed and what it must produce>"""
+
+STEP_PROMPT = """Overall task: {task}
+Current step: {title} (operation: {operation})
+Planned reasoning: {planned}
+What is known so far:
+{known}
+
+Think through this step: what must be true before it runs, what could go wrong, and how
+you will know it worked. {extra}"""
+
+
+@dataclass
+class PlanStep:
+    operation: str
+    title: str
+    reasoning: str = ""
+
+
+def parse_plan(text: str) -> list[PlanStep]:
+    """Read ``Step n [operation]: title`` blocks from the planner's reply."""
+    steps: list[PlanStep] = []
+    header = re.compile(r"step\s*\d+\s*\[\s*([a-z_]+)\s*\]\s*:?\s*(.*)", re.IGNORECASE)
+    for raw in text.splitlines():
+        line = raw.replace("*", "").replace("#", "").replace("`", "").strip()
+        match = header.match(line)
+        if match:
+            operation = match.group(1).lower()
+            if operation in OPERATIONS:
+                steps.append(PlanStep(operation, match.group(2).strip() or operation))
+            continue
+        if steps and line.lower().startswith("reasoning:"):
+            steps[-1].reasoning = line.split(":", 1)[1].strip()
+    return steps
+
+
+def plan_is_executable(steps: list[PlanStep]) -> bool:
+    """True when the plan runs every required operation once, in a workable order."""
+    executable = [s.operation for s in steps if s.operation != "analyze"]
+    return executable == REQUIRED_ORDER
+
+
+def canonical_plan() -> list[PlanStep]:
+    return [PlanStep(op, OPERATIONS[op]) for op in REQUIRED_ORDER]
+
+
+class ChainOfThoughtAgent:
+    framework = "Chain-of-Thought"
+
+    def __init__(
+        self,
+        llm: LLM | None = None,
+        toolkit: CensusToolkit | None = None,
+        log_dir: str | Path | None = "logs",
+        echo: bool = True,
+    ):
+        self.llm = llm or LLM()
+        self.toolkit = toolkit or CensusToolkit()
+        self.trace = Trace("cot", log_dir, echo)
+        self.data: dict[str, Any] = {"population": None, "boundaries": None, "density": None}
+        self.output_path: Path | None = None
+        self.style: MapStyle | None = None
+
+    def plan(self, task: str) -> list[PlanStep]:
+        operations = "\n".join(f"- {name}: {desc}" for name, desc in OPERATIONS.items())
+        reply = self.llm.ask(SYSTEM, PLAN_PROMPT.format(task=task, operations=operations), 3000)
+        self.trace.add("plan", reply)
+        steps = parse_plan(reply)
+        if not plan_is_executable(steps):
+            self.trace.add(
+                "plan_rejected",
+                "The plan does not run fetch -> boundaries -> density -> map exactly once, in "
+                "order. Using the canonical plan instead.",
+            )
+            steps = canonical_plan()
+        return steps
+
+    def _known(self) -> str:
+        lines = []
+        if self.data["population"] is not None:
+            lines.append(f"- population rows: {len(self.data['population'])}")
+        if self.data["boundaries"] is not None:
+            lines.append(f"- boundary polygons: {len(self.data['boundaries'])}")
+        if self.data["density"] is not None:
+            lines.append(f"- density summary: {density_summary(self.data['density'])}")
+        return "\n".join(lines) or "- nothing yet"
+
+    def reason(self, task: str, step: PlanStep) -> str:
+        extra = ""
+        if step.operation == "create_map":
+            extra = f"End your answer with exactly these four lines:\n{STYLE_FORMAT}"
+        prompt = STEP_PROMPT.format(
+            task=task,
+            title=step.title,
+            operation=step.operation,
+            planned=step.reasoning or "(none)",
+            known=self._known(),
+            extra=extra,
+        )
+        reasoning = self.llm.ask(SYSTEM, prompt, 3000)
+        self.trace.add("reasoning", reasoning, actor=step.operation)
+        return reasoning
+
+    def execute(self, step: PlanStep, reasoning: str) -> str:
+        op = step.operation
+        if op == "analyze":
+            return "Reasoning step; nothing to execute."
+        if op == "fetch_census_data":
+            self.data["population"] = self.toolkit.fetch_population()
+            return f"Loaded {len(self.data['population'])} population rows."
+        if op == "fetch_boundaries":
+            self.data["boundaries"] = self.toolkit.fetch_boundaries()
+            return f"Loaded {len(self.data['boundaries'])} boundary polygons."
+        if op == "compute_density":
+            self.data["density"] = self.toolkit.compute_density(
+                self.data["population"], self.data["boundaries"]
+            )
+            return f"Density summary: {density_summary(self.data['density'])}"
+        if op == "create_map":
+            self.style = parse_map_style(reasoning, MapStyle())
+            self.output_path = self.toolkit.plot(
+                self.data["density"], "us_population_density_cot.png", self.style
+            )
+            return f"Map saved to {self.output_path} with style {self.style.as_dict()}."
+        raise ValueError(f"Unknown operation {op}")
+
+    def reflect(self, task: str) -> str:
+        reflection = self.llm.ask(
+            SYSTEM,
+            f"Task: {task}\nResult:\n{self._known()}\n- map style: "
+            f"{self.style.as_dict() if self.style else None}\n\n"
+            "In under 150 words: did the chain of steps meet the task, and what is the main "
+            "pattern the map shows?",
+            2000,
+        )
+        self.trace.add("reflection", reflection)
+        return reflection
+
+    def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        steps = self.plan(task)
+        executed: list[str] = []
+        error = ""
+        for step in steps:
+            reasoning = self.reason(task, step)
+            try:
+                outcome = self.execute(step, reasoning)
+            except Exception as exc:  # a chain is linear: stop at the first broken link
+                error = f"{step.operation} failed: {type(exc).__name__}: {exc}"
+                self.trace.add("error", error, actor=step.operation)
+                break
+            executed.append(step.operation)
+            self.trace.add("execution", outcome, actor=step.operation)
+
+        success = self.output_path is not None and self.output_path.exists()
+        reflection = self.reflect(task) if success else ""
+        return AgentResult(
+            framework=self.framework,
+            success=success,
+            output_path=self.output_path,
+            steps=executed,
+            summary=error or reflection,
+            trace=self.trace,
+            extra={"plan": [s.operation for s in steps]},
+        )

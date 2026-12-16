@@ -1,216 +1,233 @@
-# LLM Agent Frameworks for Geospatial Data Visualization
+# Agent architectures, compared on one task
 
-This repository contains implementations of three different LLM agent frameworks (ReAct, MRKL, and Chain-of-Thought) applied to the task of creating a choropleth map of US population density using census data.
+Six ways to organize an LLM agent, all solving the same task: build a choropleth map of US
+population density from Census data. Three are **single agents** that each use a reasoning
+pattern. Three are **multi-agent systems** where a lead agent delegates to specialist agents. One
+of those is built on LangGraph, and the other two are hand-written so every step of the
+orchestration is visible.
 
-It is still a work in progeess!!!!
+Every framework calls the same deterministic tools (fetch population, fetch boundaries, compute
+density, draw the map). Only the way the agent decides what to do next changes, so the
+differences you see come from the architecture.
 
-## Overview
+| Command | Architecture | Agents | Orchestration |
+|---|---|---|---|
+| `react` | ReAct: Thought → Action → Observation loop | 1 | Hand-written loop |
+| `mrkl` | MRKL: LLM router + expert modules | 1 | Hand-written |
+| `cot` | Chain-of-thought: plan up front, reason before each step | 1 | Hand-written |
+| `multi` | Orchestrator delegating to specialists via native tool use | 5 | Hand-written tool-use loop |
+| `react-team` | ReAct supervisor delegating to ReAct workers | 5 | Plain Python, no framework |
+| `react-team-langgraph` | The same ReAct team | 5 | LangGraph `StateGraph` with subgraphs |
 
-Modern LLM agent frameworks offer different approaches to organizing complex tasks that require multiple steps of reasoning and execution. This project implements and compares three prominent frameworks:
+## Quick start
 
-1. **Chain-of-Thought**
-2. **ReAct** (Reasoning + Acting)
-3. **MRKL** (Modular Reasoning, Knowledge and Language) 
-
-All three frameworks tackle the same task: fetching US Census data, retrieving geographic boundary information, calculating population density, and creating a choropleth visualization.
-
-## Framework Comparison
-
-### ReAct Framework
-
-ReAct combines reasoning traces with task-specific actions in an iterative loop of thinking, planning, executing, and observing.
-
-```
-Think → Act → Observe → Think → ...
-```
-
-**Key characteristics:**
-- Explicit reasoning steps using the `think()` method
-- Iterative observation-action loop
-- Tools mapped to specific capabilities
-- LLM-guided decision making between steps
-- Adapts based on results of previous actions
-
-The ReAct agent is particularly good at handling tasks with potential errors or unexpected results because it can observe outcomes and adjust its approach.
-
-### MRKL Framework
-
-MRKL integrates neural and symbolic modules into a cohesive system where each module specializes in a specific type of task.
-
-```
-Router → Module 1 → Module 2 → ... → Module N
-```
-
-**Key characteristics:**
-- Router determines module execution sequence
-- Specialized modules for different task components
-- Working memory maintains state across modules
-- Domain-specific LLM consultations within modules
-- Highly modular and compartmentalized design
-
-The MRKL approach shines when dealing with tasks that require different types of specialized knowledge or capabilities.
-
-### Chain-of-Thought Framework
-
-Chain-of-Thought focuses on explicit intermediate reasoning steps to solve complex problems step by step.
-
-```
-Task Decomposition → Step 1 (Reason + Execute) → Step 2 (Reason + Execute) → ...
-```
-
-**Key characteristics:**
-- Initial task decomposition with LLM
-- Explicit reasoning before each execution step
-- Records complete reasoning chain
-- Sequential, linear approach
-- Step-specific LLM consultations
-
-Chain-of-Thought excels at problems requiring clear, logical progression through predefined steps, with strong emphasis on explainability.
-
-## Implementation Details
-
-All three frameworks:
-1. Use Claude 3.7 Sonnet for guidance and reasoning
-2. Fetch data from the US Census API
-3. Retrieve geographic boundaries from Census TIGER/Line files
-4. Calculate population density (people per square km)
-5. Create a choropleth visualization
-
-### Project Structure
-
-```
-├── react_agent.py          # ReAct framework implementation
-├── mrkl_agent.py           # MRKL framework implementation
-├── cot_agent.py            # Chain-of-Thought implementation
-├── requirements.txt        # Project dependencies
-├── cot.log     # Print of the Chain-of-Thought Agent
-├── react.log   # Print of ReAct Agent 
-├── mrkl.log   # Print of MRKL Agent 
-├── us_population_density_react.png  # ReAct output map
-├── us_population_density_mrkl.png   # MRKL output map
-└── us_population_density_cot.png    # Chain-of-Thought output map
-
-### Technology Stack
-
-- **Data Acquisition**: requests
-- **Data Processing**: pandas, geopandas
-- **Visualization**: matplotlib
-- **LLM Integration**: anthropic Python SDK
-
-## Key Differences
-
-| Feature | ReAct | MRKL | Chain-of-Thought |
-|---------|-------|------|-----------------|
-| **Structure** | Iterative | Modular | Sequential |
-| **Decision Flow** | Think-Act-Observe Loop | Module Routing | Predefined Steps |
-| **LLM Usage** | Action Selection | Routing + Module Guidance | Task Decomposition + Step Reasoning |
-| **Best For** | Uncertain Tasks | Multi-domain Tasks | Structured Problems |
-| **Adaptability** | High | Medium | Low |
-| **Specialization** | Medium | High | Medium |
-| **Explainability** | Good | Good | Excellent |
-| **Extensibility** | Medium | High | Low |
-
-## Practical Applications
-
-These frameworks can be adapted for various LLM-driven data tasks:
-
-- **Data analysis workflows**
-- **Multi-step research tasks**
-- **Content creation pipelines**
-- **Decision making systems**
-- **Automated reporting**
-
-## Running the Agents
-
-Each agent is implemented as a standalone Python file that can be run independently:
+Requires Python 3.11+.
 
 ```bash
-python react_agent.py &> react.log &
-python mrkl_agent.py &> mrkl.log &
-python cot_agent.py &> cot.log &
+git clone https://github.com/gafergus/agent-framework-examples.git
+cd agent-framework-examples
+
+uv sync --extra dev            # or: python -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]"
+cp .env.example .env           # then add your ANTHROPIC_API_KEY
 ```
 
-You'll need to set the following environment variables:
-- `ANTHROPIC_API_KEY`: Your Anthropic API key
-- `CENSUS_API_KEY`: US Census API key (or use 'demo_key' for testing)
-
-### Comparing the Agents
-
-This repository includes a comprehensive agent comparison module that allows you to:
-1. Run all three agents and collect performance metrics
-2. Compare execution time, success rates, and reasoning approaches
-3. Visualize the differences between frameworks
-4. Analyze the output maps side-by-side
-
-To run the comparison (not yet implemented):
+The only credential you need is Anthropic access: `ANTHROPIC_API_KEY` in `.env`, or
+`ant auth login`. A Census API key is optional. Without one, the agents use a bundled snapshot of
+the same 2022 ACS table, because the Census API now rejects requests that have no key.
 
 ```bash
-python agent_comparison.py
+uv run map-agents react                  # or mrkl, cot, multi, react-team, react-team-langgraph
+uv run map-agents compare                # run all six and compare them
+uv run map-agents compare --analysis-only  # reprint the last comparison without calling the API
+uv run map-agents --help
 ```
 
-Or to analyze existing results without re-running the agents:
+Maps go to `outputs/`. A JSON reasoning trace of every thought, action, delegation and
+observation goes to `logs/`. Comparison results go to `agent_results/<timestamp>/`. The default
+model is `claude-opus-5-5`. Override it with `--model` or `ANTHROPIC_MODEL`.
+
+## Single agent or multi-agent?
+
+ReAct, MRKL and chain-of-thought are **one agent** each. They differ in how that one agent
+reasons, but there is a single conversation, a single context and a single decision-maker.
+
+The multi-agent versions have **five agents**. Each is a separate model conversation with its own
+system prompt, its own tools and its own context window:
+
+```
+                    ┌──────────────────────────────┐
+                    │  orchestrator / supervisor   │  decides who works next, and when the job is done
+                    └──────────────┬───────────────┘
+        delegate(instruction)      │      report back
+     ┌───────────────┬─────────────┼───────────────┬───────────────┐
+     ▼               ▼             ▼               ▼               │
+ data_engineer   gis_analyst   cartographer     reviewer           │
+ fetches data    computes      picks a style,   inspects the map,  │
+                 density       renders the map  APPROVE / REVISE ──┘
+     └───────────────┴──── shared workspace of named artifacts ────┘
+```
+
+What makes this multi-agent orchestration, rather than one agent with more tools:
+
+- **Delegation.** The lead agent never touches data. Its only action is to hand an instruction
+  to a specialist, and the specialist's report comes back as the result.
+- **Context isolation.** Each delegation starts the specialist on a fresh conversation that holds
+  only its instruction. Specialists never see each other's transcripts. The lead agent must put
+  everything a specialist needs into the instruction.
+- **Role-scoped tools.** The cartographer can only render maps, and the reviewer can only inspect
+  them. An agent that tries another role's action gets an error back.
+- **A shared workspace, not shared prompts.** Data frames never pass through a prompt. Agents
+  store and read named artifacts (`population`, `density`, `map`), and only short text reports
+  travel between agents.
+- **A generator–critic loop.** The reviewer is a separate agent. If it answers
+  `VERDICT: REVISE`, the lead agent sends the feedback to the cartographer and asks for another
+  review. A single agent cannot check its own work independently in this way.
+- **Budgets.** Delegations and per-agent turns are capped, so a confused team stops instead of
+  looping.
+
+### `multi`: native tool use
+
+[`multi_agent.py`](agent_frameworks/multi_agent.py). The orchestrator has one tool,
+`delegate(agent, instruction)`, where `agent` is an enum of the specialists. Each specialist runs
+its own tool-use loop with strict JSON-schema tools. Parallel tool calls are supported, and a
+tool error goes back to the agent as an `is_error` result instead of crashing the run.
+
+### `react-team`: ReAct agents, hand-written orchestration
+
+[`react_team_custom.py`](agent_frameworks/react_team_custom.py). The supervisor is itself a
+ReAct agent: it writes `Thought:`, then `Action: delegate` with `Agent:` and `Instruction:`
+lines, and its `Observation:` is the worker's final report. Each worker is a ReAct agent with its
+own action set. The whole orchestration is two nested loops.
+
+### `react-team-langgraph`: the same team on LangGraph
+
+[`react_team_langgraph.py`](agent_frameworks/react_team_langgraph.py). The prompts, workers and
+tools are the same as `react-team` (they live in
+[`react_team_common.py`](agent_frameworks/react_team_common.py)), but LangGraph owns the control
+flow. The supervisor is a node with a conditional edge to each worker. Each worker is a compiled
+`think ↔ act` subgraph with an edge back to the supervisor. Coordination lives in typed graph
+state.
+
+```mermaid
+graph TD
+    START([start]) --> supervisor
+    supervisor -. delegate .-> data_engineer
+    supervisor -. delegate .-> gis_analyst
+    supervisor -. delegate .-> cartographer
+    supervisor -. delegate .-> reviewer
+    supervisor -. bad action .-> supervisor
+    supervisor -. finish .-> END([end])
+    data_engineer --> supervisor
+    gis_analyst --> supervisor
+    cartographer --> supervisor
+    reviewer --> supervisor
+```
+
+Each worker node is itself a subgraph, `think → act → think → …`, which exits when the worker
+finishes or runs out of steps.
+
+Every model call goes through the same Anthropic SDK wrapper in both versions. A test feeds both
+implementations the same scripted replies and checks that they send the model identical
+requests, so LangGraph changes only the orchestration layer. In practice, LangGraph gives you
+the graph structure, routing, recursion limits and a drawable graph
+(`LangGraphReActTeam(...).mermaid()`). The custom version gives you about 100 lines you can read
+top to bottom, with no dependency.
+
+## The single-agent patterns
+
+**ReAct** ([`react.py`](agent_frameworks/react.py)). The model sees the full transcript of
+earlier thoughts, actions and observations, and picks the next action itself. Errors come back as
+observations. If it computes density before fetching data, it reads the error and fetches first.
+*Yao et al., 2022.*
+
+**MRKL** ([`mrkl.py`](agent_frameworks/mrkl.py)). An LLM router proposes the order of expert
+modules. A symbolic check then repairs any plan that breaks a dependency, for example by
+inserting data processing before visualization. The modules mix symbolic code (data, processing)
+with neural experts (domain knowledge, choice of map style). *Karpas et al., 2022.*
+
+**Chain-of-thought** ([`cot.py`](agent_frameworks/cot.py)). The model writes the whole plan
+before touching data, in a parseable `Step n [operation]: title` format. It then reasons
+explicitly before each step and runs the steps in order, stopping at the first error. The
+reasoning for the map step sets the map style, and the run ends with a reflection.
+*Wei et al., 2022.*
+
+## Comparing them
+
+`map-agents compare` runs all six on the same task and reports, per framework:
+
+- whether it produced a map;
+- wall-clock time;
+- LLM calls and input/output tokens;
+- the length of its reasoning trace.
+
+It saves `metrics.json`, a bar chart of the metrics and a side-by-side image of every map
+under `agent_results/<timestamp>/`. Results vary from run to run, because the agents choose
+their own map styles.
+
+What to expect: the single agents make the fewest calls. The multi-agent teams make more,
+because every delegation is a separate conversation and the reviewer adds a round. In return
+each context stays small, and a second agent checks the output before the team finishes.
+
+![Population density by state](docs/images/us_population_density.png)
+
+*The shared tools' output with the default style: quantiles, six classes. Each agent picks its
+own colormap, classification and scale, so its maps differ from this one.*
+
+## How the map is computed
+
+- **Population:** ACS 2022 5-year estimates, table B01003 (total population), from the Census API
+  when `CENSUS_API_KEY` is set, otherwise from the bundled snapshot
+  [`state_population_acs5_2022.csv`](agent_frameworks/data/state_population_acs5_2022.csv).
+- **Boundaries:** Census cartographic boundary file `cb_2022_us_state_20m`.
+- **Density:** population per square kilometre of *land* (the boundary file's `ALAND`, which is
+  the Census Bureau's own denominator). Without `ALAND` it falls back to polygon area in an
+  equal-area projection (EPSG:5070). Alaska, Hawaii and Puerto Rico are left off the contiguous
+  map.
+- **Style:** agents choose a colormap, a classification scheme (quantiles, natural breaks, equal
+  interval, Fisher–Jenks), a class count and whether to use a log scale. Choices are validated, and
+  invalid values fall back to safe defaults.
+
+## Tests
 
 ```bash
-python agent_comparison.py --analysis-only
+uv run pytest                          # offline: no network, no API key, about 4 seconds
+RUN_LIVE_TESTS=1 uv run pytest -m live # real Census data and one real agent run
 ```
 
-The comparison module provides:
-- Performance metrics tables
-- Framework comparison analysis
-- Visualizations of execution time and reasoning steps
-- Side-by-side comparison of output maps
-- Persistent storage of results for future reference
+The offline suite replaces the Anthropic client with a scripted fake and the data sources with
+synthetic states. Maps are still rendered for real. It covers:
 
-## Agent Comparison Analysis (Not Yet Implemented)
+- every framework's success path and its failure modes (wrong action order, unknown actions, tool
+  exceptions, step and delegation budgets, refusals);
+- multi-agent behavior: context isolation, role-scoped tools, parallel tool results, the review
+  loop, and identical requests from the custom and LangGraph teams;
+- the data layer: snapshot, Census API key errors, shapefile download, density arithmetic and
+  every classification scheme;
+- the comparison runner and the CLI.
 
-The included `agent_comparison.py` module provides detailed analysis of how these frameworks differ:
+CI runs the suite on Python 3.11, 3.12 and 3.13 with uv, plus a plain `pip install` job.
+
+## Project layout
 
 ```
-========================================================================================
-FRAMEWORK SIMILARITIES AND DIFFERENCES
-========================================================================================
-
-Framework Comparison:
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
-| Aspect            | ReAct                          | MRKL                           | Chain-of-Thought                   |
-+===================+================================+================================+====================================+
-| Reasoning Approach | Iterative Think-Act-Observe    | Modular with specialized       | Sequential reasoning with explicit |
-|                   | loop                           | components                     | steps                              |
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
-| Task Decomposition | Dynamic, based on current      | Router determines module       | Upfront decomposition before       |
-|                   | state                          | sequence                       | execution                          |
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
-| Error Handling    | Adaptive through observation   | Module-specific error handling | Sequential, stops on first error   |
-|                   | loop                           |                                |                                    |
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
-| LLM Integration   | Per-action guidance            | Router and module-specific     | Task decomposition and step        |
-|                   |                                | guidance                       | reasoning                          |
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
-| Execution Style   | Iterative and adaptive         | Modular and compartmentalized  | Linear and sequential              |
-+-------------------+--------------------------------+--------------------------------+------------------------------------+
+agent_frameworks/
+  census.py                 shared tools: population, boundaries, density, map style, plotting
+  llm.py                    Anthropic SDK wrapper: model choice, usage counting, refusal handling
+  trace.py                  JSON reasoning traces and the common result type
+  react.py                  ReAct
+  mrkl.py                   MRKL
+  cot.py                    chain-of-thought
+  multi_agent.py            orchestrator + specialists, native tool use
+  react_team_common.py      workers, prompts and tools shared by both ReAct teams
+  react_team_custom.py      ReAct team, plain Python
+  react_team_langgraph.py   ReAct team, LangGraph
+  compare.py                run and compare frameworks
+  __main__.py               the map-agents CLI
+  data/                     bundled ACS 2022 population snapshot
+tests/                      offline suite + opt-in live tests
+docs/images/                example map
 ```
 
-The comparison analysis automatically generates:
-- Performance metrics tables comparing execution time and success rates
-- Framework comparison tables showing approach differences
-- Visualizations of metrics for easy comparison
-- Side-by-side comparison of output maps
+## License
 
-[Metrics Comparison](https://github.com/yourusername/llm-agent-frameworks/raw/main/agent_results/metrics_visualization_example.png)
-
-## Future Work
-
-- Implement hybrid approaches combining the strengths of multiple frameworks
-- Enhance error recovery in the ReAct framework
-- Improve explainability in all frameworks
-- Expand the comparison module to evaluate additional metrics
-
-## Conclusion
-
-When choosing an LLM agent framework, consider:
-
-- **Task complexity and structure**
-- **Explainability expectations**
-- **Error handling needs**
-
-No framework is universally superior, each has strengths for different situations. Understanding these differences helps in selecting the most appropriate approach for specific use cases.
+MIT. See [LICENSE](LICENSE).
