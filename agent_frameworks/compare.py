@@ -35,6 +35,13 @@ FRAMEWORKS: dict[str, Any] = {
     "react-team-langgraph": LangGraphReActTeam,
 }
 
+# The agents in each multi-agent framework, shown under its map.
+TEAM_AGENTS = {
+    "multi": "orchestrator + data_engineer, gis_analyst, cartographer, reviewer",
+    "react-team": "supervisor + data_engineer, gis_analyst, cartographer, reviewer",
+    "react-team-langgraph": "supervisor + data_engineer, gis_analyst, cartographer, reviewer",
+}
+
 CHARACTERISTICS = [
     ("ReAct", "1 agent", "Model, every turn", "Text Thought/Action", "Hand-written loop"),
     ("MRKL", "1 agent (router + modules)", "Router, once", "Python modules", "Hand-written"),
@@ -193,17 +200,22 @@ def write_charts(records: list[dict[str, Any]], folder: Path) -> None:
     fig.savefig(folder / "metrics.png", dpi=120)
 
     maps = [
-        (r["framework"], r["output_path"])
+        (r["framework"], r.get("key"), r["output_path"])
         for r in records
         if r.get("output_path") and Path(r["output_path"]).exists()
     ]
     if not maps:
         return
-    fig = Figure(figsize=(6 * len(maps), 4.5))
-    for i, (name, path) in enumerate(maps):
-        ax = fig.add_subplot(1, len(maps), i + 1)
+    columns = min(3, len(maps))
+    rows = -(-len(maps) // columns)
+    fig = Figure(figsize=(9 * columns, 6.4 * rows))
+    for i, (name, key, path) in enumerate(maps):
+        ax = fig.add_subplot(rows, columns, i + 1)
         ax.imshow(mpimg.imread(path))
-        ax.set_title(name)
+        title = name
+        if key in TEAM_AGENTS:
+            title += "\n" + TEAM_AGENTS[key]
+        ax.set_title(title, fontsize=15)
         ax.set_axis_off()
     fig.tight_layout()
-    fig.savefig(folder / "maps.png", dpi=120)
+    fig.savefig(folder / "maps.png", dpi=150)
