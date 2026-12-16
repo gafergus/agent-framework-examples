@@ -40,7 +40,8 @@ PANEL_NOTES = {
     "react": "Method: ReAct loop (Thought, Action, Observation)\nAgents: 1",
     "mrkl": "Method: MRKL router picks the module order once\nAgents: 1 (router + modules)",
     "cot": "Method: chain-of-thought plan, analysis before each step\nAgents: 1",
-    "multi": "Method: orchestrator delegates by native tool use\n"
+    "multi": "Method: ReAct-style tool-use loops (thinking not shown),\n"
+    "orchestrator delegates to specialists\n"
     "Agents: orchestrator + data_engineer, gis_analyst, cartographer, reviewer",
     "react-team": "Method: ReAct supervisor and ReAct workers, Python loops\n"
     "Agents: supervisor + data_engineer, gis_analyst, cartographer, reviewer",
