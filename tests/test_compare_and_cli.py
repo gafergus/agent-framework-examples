@@ -27,8 +27,9 @@ class DummyAgent:
         :param log_dir: Directory for the trace log, or None
         :param echo: Whether to print trace steps
         """
-        self.llm, self.toolkit = llm, toolkit
-        self.trace = Trace("dummy", log_dir, echo)
+        self.llm: LLM = llm
+        self.toolkit: FakeToolkit = toolkit
+        self.trace: Trace = Trace("dummy", log_dir, echo)
 
     def run(self):
         """

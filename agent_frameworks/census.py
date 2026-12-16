@@ -400,8 +400,8 @@ class CensusToolkit:
         :param output_dir: Folder where maps are saved
         :param census_api_key: Census API key, defaults to $CENSUS_API_KEY
         """
-        self.output_dir = Path(output_dir)
-        self.census_api_key = census_api_key
+        self.output_dir: Path = Path(output_dir)
+        self.census_api_key: str | None = census_api_key
 
     def fetch_population(self) -> pd.DataFrame:
         """

@@ -2,6 +2,7 @@ import io
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -102,7 +103,7 @@ def test_fetch_population_with_key_parses_api_rows(monkeypatch):
 
     :param monkeypatch: Pytest fixture to patch the HTTP call
     """
-    seen = {}
+    seen: dict[str, Any] = {}
 
     def fake_get(url, params, timeout, allow_redirects):
         """
@@ -139,7 +140,7 @@ def test_fetch_population_reads_key_from_environment(monkeypatch):
     :param monkeypatch: Pytest fixture to set the environment and patch the HTTP call
     """
     monkeypatch.setenv("CENSUS_API_KEY", "from-env")
-    seen = {}
+    seen: dict[str, Any] = {}
 
     def fake_get(url, params, timeout, allow_redirects):
         """

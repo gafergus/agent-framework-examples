@@ -141,7 +141,7 @@ def run_tool_loop(
 
         # Send the assistant turn back unchanged (it may hold thinking blocks too).
         messages.append({"role": "assistant", "content": response.content})
-        results = []
+        results: list[dict[str, Any]] = []
         for block in response.content:
             if getattr(block, "type", None) != "tool_use":
                 continue
@@ -210,14 +210,16 @@ class MultiAgentTeam:
         :param max_delegations: Maximum number of delegations by the orchestrator
         :param specialist_turns: Maximum number of model calls per delegation
         """
-        self.llm = llm or LLM()
-        self.toolkit = toolkit or CensusToolkit()
-        self.trace = Trace("multi_agent", log_dir, echo)
-        self.workspace = Workspace()
-        self.max_delegations = max_delegations
-        self.specialist_turns = specialist_turns
+        self.llm: LLM = llm or LLM()
+        self.toolkit: CensusToolkit = toolkit or CensusToolkit()
+        self.trace: Trace = Trace("multi_agent", log_dir, echo)
+        self.workspace: Workspace = Workspace()
+        self.max_delegations: int = max_delegations
+        self.specialist_turns: int = specialist_turns
         self.delegations: list[dict[str, str]] = []
-        self.specialists = {specialist.name: specialist for specialist in self._build_specialists()}
+        self.specialists: dict[str, Specialist] = {
+            specialist.name: specialist for specialist in self._build_specialists()
+        }
 
     def _load_population(self) -> str:
         """

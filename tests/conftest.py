@@ -153,11 +153,11 @@ class ScriptedClient:
 
         :param routes: Map of system prompt substring to a list of queued responses
         """
-        self.routes = {key: list(queue) for key, queue in routes.items()}
+        self.routes: dict[str, list[Any]] = {key: list(queue) for key, queue in routes.items()}
         self.requests: list[dict[str, Any]] = []
         create: Callable[..., Any] = self._create
-        self.messages = SimpleNamespace(create=create)
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=create))
+        self.messages: SimpleNamespace = SimpleNamespace(create=create)
+        self.beta: SimpleNamespace = SimpleNamespace(messages=SimpleNamespace(create=create))
 
     def _create(self, **kwargs: Any) -> Any:
         """

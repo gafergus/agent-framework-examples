@@ -50,13 +50,13 @@ class ReActTeam:
         :param max_delegations: Most delegations the supervisor may make
         :param worker_steps: Most actions one worker may take per delegation
         """
-        self.llm = llm or LLM()
-        self.tools = TeamTools(toolkit or CensusToolkit(), self.map_filename)
-        self.trace = Trace("react_team_custom", log_dir, echo)
-        self.max_delegations = max_delegations
-        self.worker_steps = worker_steps
+        self.llm: LLM = llm or LLM()
+        self.tools: TeamTools = TeamTools(toolkit or CensusToolkit(), self.map_filename)
+        self.trace: Trace = Trace("react_team_custom", log_dir, echo)
+        self.max_delegations: int = max_delegations
+        self.worker_steps: int = worker_steps
         self.delegations: list[str] = []
-        self.verdict = "none"
+        self.verdict: str = "none"
 
     def run_worker(self, agent: str, instruction: str) -> str:
         """

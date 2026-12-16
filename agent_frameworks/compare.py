@@ -136,7 +136,7 @@ def run_comparison(
     """
     folder = Path(results_dir) / datetime.now().strftime("%Y%m%d_%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
-    records = []
+    records: list[dict[str, Any]] = []
     for key in keys or list(FRAMEWORKS):
         print(f"\n{'=' * 70}\nRunning {key}\n{'=' * 70}")
         records.append(

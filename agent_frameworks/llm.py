@@ -94,10 +94,10 @@ class LLM:
         :param model: Model ID, defaults to $ANTHROPIC_MODEL or claude-opus-5-5
         :param effort: Optional output_config effort value
         """
-        self.client = client if client is not None else make_client()
-        self.model = model or os.getenv("ANTHROPIC_MODEL") or DEFAULT_MODEL
-        self.effort = effort or os.getenv("ANTHROPIC_EFFORT") or None
-        self.usage = Usage()
+        self.client: Any = client if client is not None else make_client()
+        self.model: str = model or os.getenv("ANTHROPIC_MODEL") or DEFAULT_MODEL
+        self.effort: str | None = effort or os.getenv("ANTHROPIC_EFFORT") or None
+        self.usage: Usage = Usage()
 
     def create(
         self,

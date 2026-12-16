@@ -27,7 +27,7 @@ def test_default_model_uses_beta_endpoint_with_refusal_fallback():
     Check that the default model uses the beta endpoint with the refusal fallback.
     """
     client = ScriptedClient({"": [text_response("hi")]})
-    calls = []
+    calls: list[str] = []
     client.messages.create = lambda **kwargs: calls.append("plain")
     llm = LLM(client=client)
     assert llm.model == DEFAULT_MODEL

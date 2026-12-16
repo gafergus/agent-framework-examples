@@ -128,7 +128,7 @@ def team_listing() -> str:
 
     :return: The team listing, one line per teammate and per action
     """
-    lines = []
+    lines: list[str] = []
     for name, spec in WORKERS.items():
         lines.append(f"- {name}: {spec['role']}. Actions:")
         lines += [

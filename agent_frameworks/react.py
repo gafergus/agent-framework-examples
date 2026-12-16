@@ -91,10 +91,10 @@ class ReActAgent:
         :param log_dir: Directory for the trace log, or None to skip writing it
         :param echo: Whether to print each trace step
         """
-        self.llm = llm or LLM()
-        self.toolkit = toolkit or CensusToolkit()
-        self.max_steps = max_steps
-        self.trace = Trace("react", log_dir, echo)
+        self.llm: LLM = llm or LLM()
+        self.toolkit: CensusToolkit = toolkit or CensusToolkit()
+        self.max_steps: int = max_steps
+        self.trace: Trace = Trace("react", log_dir, echo)
         self.state: dict[str, Any] = {"population": None, "boundaries": None, "density": None}
         self.output_path: Path | None = None
 

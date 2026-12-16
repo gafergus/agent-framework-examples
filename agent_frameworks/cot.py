@@ -133,9 +133,9 @@ class ChainOfThoughtAgent:
         :param log_dir: Directory for the trace log, or None to skip writing it
         :param echo: Whether to print each trace step
         """
-        self.llm = llm or LLM()
-        self.toolkit = toolkit or CensusToolkit()
-        self.trace = Trace("cot", log_dir, echo)
+        self.llm: LLM = llm or LLM()
+        self.toolkit: CensusToolkit = toolkit or CensusToolkit()
+        self.trace: Trace = Trace("cot", log_dir, echo)
         self.data: dict[str, Any] = {"population": None, "boundaries": None, "density": None}
         self.output_path: Path | None = None
         self.style: MapStyle | None = None
@@ -166,7 +166,7 @@ class ChainOfThoughtAgent:
 
         :return: One line per loaded dataset, or a placeholder when nothing is loaded
         """
-        lines = []
+        lines: list[str] = []
         if self.data["population"] is not None:
             lines.append(f"- population rows: {len(self.data['population'])}")
         if self.data["boundaries"] is not None:

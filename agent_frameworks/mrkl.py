@@ -107,9 +107,9 @@ class MRKLAgent:
         :param log_dir: Directory for the trace log, or None to skip writing it
         :param echo: Whether to print each trace step
         """
-        self.llm = llm or LLM()
-        self.toolkit = toolkit or CensusToolkit()
-        self.trace = Trace("mrkl", log_dir, echo)
+        self.llm: LLM = llm or LLM()
+        self.toolkit: CensusToolkit = toolkit or CensusToolkit()
+        self.trace: Trace = Trace("mrkl", log_dir, echo)
         self.memory: dict[str, Any] = {
             "population": None,
             "boundaries": None,

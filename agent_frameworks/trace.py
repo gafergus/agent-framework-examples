@@ -23,8 +23,8 @@ class Trace:
         :param log_dir: Folder for the JSON log, or None to keep the trace in memory
         :param echo: Whether to print each entry as it is added
         """
-        self.agent = agent
-        self.echo = echo
+        self.agent: str = agent
+        self.echo: bool = echo
         self.entries: list[dict[str, Any]] = []
         self.path: Path | None = None
         if log_dir is not None:
