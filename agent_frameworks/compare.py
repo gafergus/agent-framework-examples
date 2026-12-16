@@ -35,11 +35,17 @@ FRAMEWORKS: dict[str, Any] = {
     "react-team-langgraph": LangGraphReActTeam,
 }
 
-# The agents in each multi-agent framework, shown under its map.
-TEAM_AGENTS = {
-    "multi": "orchestrator + data_engineer, gis_analyst, cartographer, reviewer",
-    "react-team": "supervisor + data_engineer, gis_analyst, cartographer, reviewer",
-    "react-team-langgraph": "supervisor + data_engineer, gis_analyst, cartographer, reviewer",
+# The method behind each framework, and the agents in each team, shown under its map.
+PANEL_NOTES = {
+    "react": "Method: ReAct loop (Thought, Action, Observation)\nAgents: 1",
+    "mrkl": "Method: MRKL router picks the module order once\nAgents: 1 (router + modules)",
+    "cot": "Method: chain-of-thought plan, analysis before each step\nAgents: 1",
+    "multi": "Method: orchestrator delegates by native tool use\n"
+    "Agents: orchestrator + data_engineer, gis_analyst, cartographer, reviewer",
+    "react-team": "Method: ReAct supervisor and ReAct workers, Python loops\n"
+    "Agents: supervisor + data_engineer, gis_analyst, cartographer, reviewer",
+    "react-team-langgraph": "Method: ReAct supervisor and ReAct workers, LangGraph graph\n"
+    "Agents: supervisor + data_engineer, gis_analyst, cartographer, reviewer",
 }
 
 CHARACTERISTICS = [
@@ -208,13 +214,13 @@ def write_charts(records: list[dict[str, Any]], folder: Path) -> None:
         return
     columns = min(3, len(maps))
     rows = -(-len(maps) // columns)
-    fig = Figure(figsize=(9 * columns, 6.4 * rows))
+    fig = Figure(figsize=(9 * columns, 6.9 * rows))
     for i, (name, key, path) in enumerate(maps):
         ax = fig.add_subplot(rows, columns, i + 1)
         ax.imshow(mpimg.imread(path))
         title = name
-        if key in TEAM_AGENTS:
-            title += "\n" + TEAM_AGENTS[key]
+        if key in PANEL_NOTES:
+            title += "\n" + PANEL_NOTES[key]
         ax.set_title(title, fontsize=15)
         ax.set_axis_off()
     fig.tight_layout()

@@ -186,7 +186,7 @@ numbers will differ, because the agents choose their own steps and styles.
 
 All six used the `YlOrRd` colormap.
 
-![The six maps from this run](docs/images/comparison_maps_grid.png)
+![The six maps from this run](docs/images/comparison_maps_methods.png)
 
 What the run shows:
 
