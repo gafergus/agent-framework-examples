@@ -1,35 +1,3 @@
-"""Multi-agent orchestration: a lead agent delegates to specialist agents.
-
-The other three frameworks are each *one* agent using a reasoning pattern. Here
-there are five agents, each a separate model conversation with its own system
-prompt, its own tools and its own context window:
-
-    orchestrator ── delegate ──> data_engineer   (fetches population + boundaries)
-                 ── delegate ──> gis_analyst     (computes and summarises density)
-                 ── delegate ──> cartographer    (chooses a style, renders the map)
-                 ── delegate ──> reviewer        (inspects the map, approves or asks for a revision)
-
-How the parts fit:
-
-* **Delegation as a tool.** The orchestrator's only tool is ``delegate(agent,
-  instruction)``. It decides who works next, in what order, and when the job is
-  done. It never touches data itself.
-* **Context isolation.** Each delegation starts the specialist on a fresh
-  conversation that holds only its instruction. Specialists do not see each
-  other's transcripts, which keeps each context small and each role focused.
-* **Shared workspace, not shared prompts.** Data frames never pass through a
-  prompt. Agents store and read named artifacts (``population``, ``density``,
-  ``map``) in a ``Workspace``; reports between agents are short text.
-* **Review loop.** The reviewer is a separate agent with read-only tools. If it
-  answers ``VERDICT: REVISE``, the orchestrator sends the feedback back to the
-  cartographer. This is a generator-critic pair, which one agent cannot provide.
-* **Budgets.** Delegations and per-agent turns are capped, so a confused team
-  stops instead of looping.
-
-All agents use native tool use (the Messages API ``tools`` parameter) with a
-hand-written loop, so every step of the orchestration is visible in this file.
-"""
-
 from __future__ import annotations
 
 import json
@@ -59,17 +27,28 @@ DEFAULT_TASK = (
 EMPTY_SCHEMA = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
 
 
-# --------------------------------------------------------------------------- plumbing
-
-
 @dataclass
 class Tool:
+    """
+    A tool an agent can call through the Messages API.
+
+    :param name: Tool name shown to the model
+    :param description: What the tool does, shown to the model
+    :param input_schema: JSON schema of the tool input
+    :param handler: Function called with the tool input as keyword arguments
+    """
+
     name: str
     description: str
     input_schema: dict[str, Any]
     handler: Callable[..., str]
 
     def definition(self) -> dict[str, Any]:
+        """
+        Build the tool definition for the Messages API.
+
+        :return: Tool definition dict
+        """
         return {
             "name": self.name,
             "description": self.description,
@@ -80,24 +59,49 @@ class Tool:
 
 @dataclass
 class Workspace:
-    """Named artifacts the agents share instead of passing data through prompts."""
+    """
+    Named artifacts the agents share instead of passing data through prompts.
+
+    :param artifacts: Artifacts stored by name
+    """
 
     artifacts: dict[str, Any] = field(default_factory=dict)
 
     def put(self, name: str, value: Any) -> None:
+        """
+        Store an artifact.
+
+        :param name: Artifact name
+        :param value: Artifact value
+        """
         self.artifacts[name] = value
 
     def get(self, name: str, owner: str) -> Any:
+        """
+        Read an artifact.
+
+        :param name: Artifact name
+        :param owner: Agent that produces the artifact, named in the error message
+        :return: The stored artifact
+        :raises LookupError: when the artifact is not stored yet
+        """
         if name not in self.artifacts:
             raise LookupError(f"'{name}' is not in the workspace yet; the {owner} produces it.")
         return self.artifacts[name]
 
     def listing(self) -> str:
+        """
+        List the stored artifact names.
+
+        :return: Comma-separated artifact names, or "(empty)"
+        """
         return ", ".join(sorted(self.artifacts)) or "(empty)"
 
 
 class TurnLimitReached(RuntimeError):
-    pass
+    """
+    Raised when an agent uses all its turns without a final answer.
+    """
 
 
 def run_tool_loop(
@@ -110,7 +114,19 @@ def run_tool_loop(
     trace: Trace,
     max_turns: int,
 ) -> str:
-    """Run one agent until it answers without calling a tool. Returns its final text."""
+    """
+    Run one agent until it answers without calling a tool.
+
+    :param llm: Model client
+    :param actor: Agent name used in the trace
+    :param system: System prompt for the agent
+    :param instruction: First user message
+    :param tools: Tools the agent can call
+    :param trace: Trace that records each message and tool call
+    :param max_turns: Maximum number of model calls
+    :return: The agent's final text
+    :raises TurnLimitReached: when the agent does not finish within max_turns
+    """
     messages: list[dict[str, Any]] = [{"role": "user", "content": instruction}]
     by_name = {tool.name: tool for tool in tools}
     definitions = [tool.definition() for tool in tools]
@@ -147,11 +163,17 @@ def run_tool_loop(
     raise TurnLimitReached(f"{actor} used all {max_turns} turns without finishing.")
 
 
-# --------------------------------------------------------------------------- the team
-
-
 @dataclass
 class Specialist:
+    """
+    A specialist agent on the team.
+
+    :param name: Agent name the orchestrator delegates to
+    :param role: One-line role shown to the orchestrator
+    :param system: System prompt for the agent
+    :param tools: Tools the agent can call
+    """
+
     name: str
     role: str
     system: str
@@ -159,6 +181,14 @@ class Specialist:
 
 
 class MultiAgentTeam:
+    """
+    Multi-agent team where an orchestrator delegates to specialist agents to build a
+    population density map. Each specialist (data_engineer, gis_analyst, cartographer,
+    reviewer) starts a fresh conversation with its own prompt and tools. Data passes through
+    a shared Workspace, not prompts. The reviewer can send the map back to the cartographer
+    for revision, and delegations and turns are capped.
+    """
+
     framework = "Multi-agent"
 
     def __init__(
@@ -170,6 +200,16 @@ class MultiAgentTeam:
         max_delegations: int = 10,
         specialist_turns: int = 6,
     ):
+        """
+        Initialize the team.
+
+        :param llm: Model client; a default LLM is created when omitted
+        :param toolkit: Census data and mapping tools; a default toolkit is created when omitted
+        :param log_dir: Directory for the trace log, or None to skip writing it
+        :param echo: Whether to print each trace step
+        :param max_delegations: Maximum number of delegations by the orchestrator
+        :param specialist_turns: Maximum number of model calls per delegation
+        """
         self.llm = llm or LLM()
         self.toolkit = toolkit or CensusToolkit()
         self.trace = Trace("multi_agent", log_dir, echo)
@@ -177,38 +217,68 @@ class MultiAgentTeam:
         self.max_delegations = max_delegations
         self.specialist_turns = specialist_turns
         self.delegations: list[dict[str, str]] = []
-        self.specialists = {s.name: s for s in self._build_specialists()}
-
-    # ------------------------------------------------------------ specialist tools
+        self.specialists = {specialist.name: specialist for specialist in self._build_specialists()}
 
     def _load_population(self) -> str:
+        """
+        Load population by state into the workspace.
+
+        :return: A short report of the rows stored
+        """
         df = self.toolkit.fetch_population()
         self.workspace.put("population", df)
         return f"Stored 'population': {len(df)} rows from {df.attrs.get('source', 'census')}."
 
     def _load_boundaries(self) -> str:
+        """
+        Load state boundary polygons into the workspace.
+
+        :return: A short report of the polygons stored
+        """
         gdf = self.toolkit.fetch_boundaries()
         self.workspace.put("boundaries", gdf)
         return f"Stored 'boundaries': {len(gdf)} polygons."
 
     def _compute_density(self, exclude_states: list[str]) -> str:
+        """
+        Compute population density and store it in the workspace.
+
+        :param exclude_states: 2-letter codes of states to leave off
+        :return: A summary of the density values
+        """
         population = self.workspace.get("population", "data_engineer")
         boundaries = self.workspace.get("boundaries", "data_engineer")
         gdf = self.toolkit.compute_density(
-            population, boundaries, [s.upper() for s in exclude_states]
+            population, boundaries, [state.upper() for state in exclude_states]
         )
         self.workspace.put("density", gdf)
-        self.workspace.put("excluded_states", sorted(s.upper() for s in exclude_states))
+        self.workspace.put("excluded_states", sorted(state.upper() for state in exclude_states))
         return f"Stored 'density' for {len(gdf)} states. Summary: {density_summary(gdf)}"
 
     def _summarize_density(self) -> str:
+        """
+        Summarize the stored density data.
+
+        :return: Statistics plus the densest and sparsest states
+        """
         gdf = self.workspace.get("density", "gis_analyst")
         ranked = gdf.sort_values("density", ascending=False)
-        top = ", ".join(f"{r.STUSPS} {r.density:,.0f}" for r in ranked.head(5).itertuples())
-        bottom = ", ".join(f"{r.STUSPS} {r.density:,.1f}" for r in ranked.tail(5).itertuples())
+        top = ", ".join(f"{row.STUSPS} {row.density:,.0f}" for row in ranked.head(5).itertuples())
+        bottom = ", ".join(
+            f"{row.STUSPS} {row.density:,.1f}" for row in ranked.tail(5).itertuples()
+        )
         return f"{density_summary(gdf)}\nDensest: {top}\nSparsest: {bottom}"
 
     def _render_map(self, colormap: str, scheme: str, classes: int, log_scale: bool) -> str:
+        """
+        Render the choropleth and store its path in the workspace.
+
+        :param colormap: Matplotlib colormap name
+        :param scheme: Classification scheme name
+        :param classes: Number of classes
+        :param log_scale: Whether to classify on a log scale
+        :return: The saved map path and style
+        """
         gdf = self.workspace.get("density", "gis_analyst")
         style = MapStyle(colormap, scheme, classes, log_scale).validated()
         path = self.toolkit.plot(gdf, "us_population_density_multi_agent.png", style)
@@ -217,6 +287,11 @@ class MultiAgentTeam:
         return f"Stored 'map' at {path} with style {style.as_dict()}."
 
     def _inspect_map(self) -> str:
+        """
+        Describe the rendered map and its data for the reviewer.
+
+        :return: JSON text with file and style facts
+        """
         path = Path(self.workspace.get("map", "cartographer"))
         gdf = self.workspace.get("density", "gis_analyst")
         style = self.workspace.get("map_style", "cartographer")
@@ -231,6 +306,11 @@ class MultiAgentTeam:
         )
 
     def _build_specialists(self) -> list[Specialist]:
+        """
+        Build the specialist agents and their tools.
+
+        :return: The data_engineer, gis_analyst, cartographer and reviewer specialists
+        """
         footer = " Finish with a short report (under 80 words) of what you did and stored."
         return [
             Specialist(
@@ -332,9 +412,15 @@ class MultiAgentTeam:
             ),
         ]
 
-    # ------------------------------------------------------------ orchestration
-
     def _delegate(self, agent: str, instruction: str) -> str:
+        """
+        Run one specialist on one instruction.
+
+        :param agent: Name of the specialist
+        :param instruction: Instruction from the orchestrator
+        :return: The specialist's report and the workspace listing
+        :raises RuntimeError: when the delegation budget is used up
+        """
         if len(self.delegations) >= self.max_delegations:
             raise RuntimeError("Delegation budget used up. Summarise and stop.")
         specialist = self.specialists[agent]
@@ -355,9 +441,15 @@ class MultiAgentTeam:
         return f"Report from {agent}:\n{report}\n\nWorkspace artifacts: {self.workspace.listing()}"
 
     def _orchestrator_system(self) -> str:
+        """
+        Build the orchestrator's system prompt.
+
+        :return: System prompt text
+        """
         team = "\n".join(
-            f"- {s.name}: {s.role} Tools: {', '.join(t.name for t in s.tools)}."
-            for s in self.specialists.values()
+            f"- {specialist.name}: {specialist.role} "
+            f"Tools: {', '.join(tool.name for tool in specialist.tools)}."
+            for specialist in self.specialists.values()
         )
         return (
             "You are the orchestrator of a mapping team. You do not touch data yourself; you "
@@ -377,6 +469,12 @@ class MultiAgentTeam:
         )
 
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        """
+        Run the orchestrator until it gives a final summary or runs out of turns.
+
+        :param task: Task given to the orchestrator
+        :return: Result with success flag, map path, delegations and trace
+        """
         delegate_tool = Tool(
             "delegate",
             "Hand one instruction to one specialist and get its report back.",
@@ -414,7 +512,7 @@ class MultiAgentTeam:
             framework=self.framework,
             success=success,
             output_path=path,
-            steps=[d["agent"] for d in self.delegations],
+            steps=[delegation["agent"] for delegation in self.delegations],
             summary=error or summary,
             trace=self.trace,
             extra={"reviewer_verdict": verdict, "delegations": len(self.delegations)},
@@ -422,6 +520,11 @@ class MultiAgentTeam:
 
 
 def parse_verdict(report: str) -> str:
-    """``approve``, ``revise`` or ``none`` from the reviewer's final line."""
+    """
+    Read the verdict from the reviewer's report.
+
+    :param report: Reviewer's final text
+    :return: "approve", "revise" or "none"
+    """
     match = re.search(r"VERDICT:\s*(APPROVE|REVISE)", report, re.IGNORECASE)
     return match.group(1).lower() if match else "none"

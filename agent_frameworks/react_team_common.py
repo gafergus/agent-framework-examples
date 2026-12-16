@@ -1,22 +1,3 @@
-"""The parts both ReAct-team implementations share.
-
-A ReAct team is a hierarchy of ReAct agents. The supervisor runs the
-Thought -> Action -> Observation loop, but its actions are *delegations*: its
-Observation is the report a worker sends back. Each worker is itself a ReAct
-agent with its own small action set, its own transcript and its own system
-prompt. A worker never sees the supervisor's transcript or another worker's.
-
-    supervisor (ReAct)   Action: delegate -> Agent: cartographer -> Instruction: ...
-        |                Observation: <cartographer's final answer>
-        v
-    cartographer (ReAct) Action: create_map ... Observation: Map saved ... Action: finish
-
-``react_team_custom.py`` runs these loops in plain Python;
-``react_team_langgraph.py`` runs the same team as a LangGraph state graph. Both
-import the workers, prompts, tools and parser from here, so the orchestration
-layer is the only difference between them.
-"""
-
 from __future__ import annotations
 
 import json
@@ -76,8 +57,6 @@ WORKERS: dict[str, dict[str, Any]] = {
     },
 }
 FINISH = "finish"
-
-# --------------------------------------------------------------------------- prompts
 
 SUPERVISOR_SYSTEM = (
     "You are the supervisor of a mapping team, working as a ReAct agent. You never touch data; "
@@ -144,20 +123,43 @@ REVIEWER_EXTRA = (
 
 
 def team_listing() -> str:
-    """Each teammate with its exact actions, so the supervisor asks only for possible work."""
+    """
+    List each teammate with its exact actions, so the supervisor asks only for possible work.
+
+    :return: The team listing, one line per teammate and per action
+    """
     lines = []
     for name, spec in WORKERS.items():
         lines.append(f"- {name}: {spec['role']}. Actions:")
-        lines += [f"    - {action}: {desc}" for action, desc in spec["actions"].items()]
+        lines += [
+            f"    - {action}: {description}" for action, description in spec["actions"].items()
+        ]
     return "\n".join(lines)
 
 
 def worker_system(name: str) -> str:
+    """
+    Build the system prompt for one worker.
+
+    :param name: Worker name, a key of WORKERS
+    :return: The worker's system prompt
+    """
     return WORKER_SYSTEM.format(name=name, role=WORKERS[name]["role"])
 
 
 def worker_prompt(name: str, instruction: str, workspace: str, transcript: list[str]) -> str:
-    actions = "\n".join(f"- {a}: {d}" for a, d in WORKERS[name]["actions"].items())
+    """
+    Build the user prompt for one step of a worker's ReAct loop.
+
+    :param name: Worker name, a key of WORKERS
+    :param instruction: Instruction the supervisor delegated to the worker
+    :param workspace: Names of the artifacts in the shared workspace
+    :param transcript: The worker's Thought, Action and Observation lines so far
+    :return: The worker prompt
+    """
+    actions = "\n".join(
+        f"- {action}: {description}" for action, description in WORKERS[name]["actions"].items()
+    )
     extra = ""
     if name == "cartographer":
         extra = (
@@ -175,16 +177,30 @@ def worker_prompt(name: str, instruction: str, workspace: str, transcript: list[
 
 
 def supervisor_prompt(task: str, transcript: list[str]) -> str:
+    """
+    Build the user prompt for one turn of the supervisor's ReAct loop.
+
+    :param task: The overall task for the team
+    :param transcript: The supervisor's Thought, Action and Observation lines so far
+    :return: The supervisor prompt
+    """
     return SUPERVISOR_PROMPT.format(
         task=task, team=team_listing(), transcript="\n".join(transcript) or "(nothing yet)"
     )
 
 
-# --------------------------------------------------------------------------- parsing
-
-
 @dataclass
 class ReActReply:
+    """
+    The fields parsed from one ReAct reply.
+
+    :param thought: Text of the Thought line
+    :param action: First word of the Action line, lower case
+    :param agent: First word of the Agent line, lower case
+    :param instruction: Text of the Instruction line
+    :param answer: Text from the Answer line to the end of the reply
+    """
+
     thought: str = ""
     action: str = ""
     agent: str = ""
@@ -193,13 +209,17 @@ class ReActReply:
 
 
 def parse_reply(text: str) -> ReActReply:
-    """Read Thought / Action / Agent / Instruction / Answer fields from a reply.
+    """
+    Read the Thought, Action, Agent, Instruction and Answer fields from a reply.
 
-    ``Answer`` runs to the end of the reply, so multi-line reports survive.
+    The Answer runs to the end of the reply, so multi-line reports survive.
     Markdown emphasis and backticks are ignored.
+
+    :param text: Raw model reply
+    :return: The parsed reply
     """
     reply = ReActReply()
-    lines = [raw.replace("*", "").replace("`", "").strip() for raw in text.splitlines()]
+    lines = [raw_line.replace("*", "").replace("`", "").strip() for raw_line in text.splitlines()]
     for index, line in enumerate(lines):
         match = re.match(
             r"(thought|reasoning|action|agent|instruction|answer)\s*:\s*(.*)", line, re.IGNORECASE
@@ -222,41 +242,81 @@ def parse_reply(text: str) -> ReActReply:
 
 
 def parse_verdict(report: str) -> str:
-    """``approve``, ``revise`` or ``none`` from a reviewer report."""
+    """
+    Read the verdict from a reviewer report.
+
+    :param report: The reviewer's final report
+    :return: "approve", "revise" or "none"
+    """
     match = re.search(r"VERDICT:\s*(APPROVE|REVISE)", report, re.IGNORECASE)
     return match.group(1).lower() if match else "none"
 
 
-# --------------------------------------------------------------------------- tools
-
-
 @dataclass
 class TeamTools:
-    """Runs worker actions against a shared workspace of named artifacts."""
+    """
+    Runs worker actions against a shared workspace of named artifacts.
+
+    A ReAct team is a supervisor whose actions delegate to workers. Each worker is
+    a ReAct agent with its own actions, transcript and system prompt. The custom and
+    LangGraph teams share these tools, prompts and parser, so only orchestration differs.
+
+    :param toolkit: Census toolkit that fetches data and renders maps
+    :param map_filename: File name for the rendered map
+    :param artifacts: Shared workspace of named artifacts
+    """
 
     toolkit: CensusToolkit
     map_filename: str
     artifacts: dict[str, Any] = field(default_factory=dict)
 
     def listing(self) -> str:
+        """
+        List the artifact names in the workspace.
+
+        :return: Comma-separated artifact names, or "(empty)"
+        """
         return ", ".join(sorted(self.artifacts)) or "(empty)"
 
     def _need(self, name: str, owner: str) -> Any:
+        """
+        Get an artifact that an earlier action must have produced.
+
+        :param name: Artifact name
+        :param owner: Worker that produces the artifact, named in the error
+        :return: The artifact
+        :raises LookupError: when the artifact is not in the workspace
+        """
         if name not in self.artifacts:
             raise LookupError(f"'{name}' is not in the workspace yet; the {owner} produces it.")
         return self.artifacts[name]
 
     def execute(self, agent: str, action: str, reply: str) -> str:
-        """Run one action for one worker and return the Observation text. Never raises."""
+        """
+        Run one action for one worker. Errors come back as Observation text, never raised.
+
+        :param agent: Worker name
+        :param action: Action name from the worker's reply
+        :param reply: Raw worker reply, which holds the map style lines
+        :return: The Observation text
+        """
         if action not in WORKERS[agent]["actions"]:
             allowed = ", ".join([*WORKERS[agent]["actions"], FINISH])
             return f"Error: '{action}' is not one of your actions ({allowed})."
         try:
             return self._run(action, reply)
-        except Exception as exc:  # the agent should see the failure and adapt
+        except Exception as exc:  # The agent sees the error and can adapt.
             return f"Error: {type(exc).__name__}: {exc}"
 
     def _run(self, action: str, reply: str) -> str:
+        """
+        Dispatch one action to the toolkit and store its result in the workspace.
+
+        :param action: Action name
+        :param reply: Raw worker reply, which holds the map style lines
+        :return: The Observation text
+        :raises ValueError: when the action has no handler
+        """
         if action == "fetch_census_data":
             df = self.toolkit.fetch_population()
             self.artifacts["population"] = df
@@ -284,9 +344,13 @@ class TeamTools:
         if action == "summarize_density":
             gdf = self._need("density", "gis_analyst")
             ranked = gdf.sort_values("density", ascending=False)
-            top = ", ".join(f"{r.STUSPS} {r.density:,.0f}" for r in ranked.head(5).itertuples())
-            low = ", ".join(f"{r.STUSPS} {r.density:,.1f}" for r in ranked.tail(5).itertuples())
-            return f"{density_summary(gdf)}\nDensest: {top}\nSparsest: {low}"
+            densest = ", ".join(
+                f"{row.STUSPS} {row.density:,.0f}" for row in ranked.head(5).itertuples()
+            )
+            sparsest = ", ".join(
+                f"{row.STUSPS} {row.density:,.1f}" for row in ranked.tail(5).itertuples()
+            )
+            return f"{density_summary(gdf)}\nDensest: {densest}\nSparsest: {sparsest}"
         if action == "create_map":
             style = parse_map_style(reply, MapStyle())
             path = self.toolkit.plot(self._need("density", "gis_analyst"), self.map_filename, style)

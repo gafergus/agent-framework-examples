@@ -1,9 +1,3 @@
-"""One small wrapper around the Anthropic client, shared by every framework.
-
-It keeps model choice, refusal handling and usage counting in one place, so the
-framework modules contain only the agent pattern they demonstrate.
-"""
-
 from __future__ import annotations
 
 import os
@@ -15,8 +9,7 @@ from dotenv import find_dotenv, load_dotenv
 DEFAULT_MODEL = "claude-opus-5-5"
 DEFAULT_MAX_TOKENS = 16000
 
-# Models that accept the server-side refusal fallback. On a safety decline the
-# API re-runs the request on a fallback model inside the same call.
+# Models that support the server-side refusal fallback.
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 FALLBACK_MODELS = frozenset(
     {
@@ -30,16 +23,31 @@ FALLBACK_MODELS = frozenset(
 
 
 class LLMError(RuntimeError):
-    """The model returned something the agent cannot use."""
+    """
+    The model returned something the agent cannot use.
+    """
 
 
 @dataclass
 class Usage:
+    """
+    Counts LLM calls and tokens.
+
+    :param calls: Number of API calls
+    :param input_tokens: Total input tokens
+    :param output_tokens: Total output tokens
+    """
+
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
 
     def as_dict(self) -> dict[str, int]:
+        """
+        Convert the counts to a dictionary.
+
+        :return: The call and token counts
+        """
         return {
             "llm_calls": self.calls,
             "input_tokens": self.input_tokens,
@@ -48,7 +56,11 @@ class Usage:
 
 
 def make_client() -> Any:
-    """Build an Anthropic client from the environment (.env is loaded first)."""
+    """
+    Build an Anthropic client from the environment after loading .env.
+
+    :return: An Anthropic client
+    """
     load_dotenv(find_dotenv(usecwd=True))  # .env in or above the working directory
     import anthropic
 
@@ -56,22 +68,32 @@ def make_client() -> Any:
 
 
 def text_of(response: Any) -> str:
-    """Join the text blocks of a response, skipping thinking and tool blocks."""
+    """
+    Join the text blocks of a response, skipping thinking and tool blocks.
+
+    :param response: A Messages API response
+    :return: The reply text
+    """
     return "\n".join(
         block.text for block in response.content if getattr(block, "type", None) == "text"
     ).strip()
 
 
 class LLM:
-    """Messages API access with usage accounting.
+    """
+    Wrapper around the Anthropic client shared by every framework.
 
-    :param client: An ``anthropic.Anthropic`` instance, or any object with the same
-        ``messages.create`` / ``beta.messages.create`` surface (tests pass a fake).
-    :param model: Model ID. Defaults to ``$ANTHROPIC_MODEL`` or ``claude-opus-5-5``.
-    :param effort: Optional ``output_config.effort`` value (``low`` ... ``max``).
+    It keeps model choice, refusal handling and usage counting in one place.
     """
 
     def __init__(self, client: Any = None, model: str | None = None, effort: str | None = None):
+        """
+        Initialize the wrapper.
+
+        :param client: An Anthropic client, or a fake with the same interface
+        :param model: Model ID, defaults to $ANTHROPIC_MODEL or claude-opus-5-5
+        :param effort: Optional output_config effort value
+        """
         self.client = client if client is not None else make_client()
         self.model = model or os.getenv("ANTHROPIC_MODEL") or DEFAULT_MODEL
         self.effort = effort or os.getenv("ANTHROPIC_EFFORT") or None
@@ -85,24 +107,33 @@ class LLM:
         tools: list[dict[str, Any]] | None = None,
         max_tokens: int = DEFAULT_MAX_TOKENS,
     ) -> Any:
-        """Send one Messages API request and return the response."""
-        kwargs: dict[str, Any] = {
+        """
+        Send one Messages API request and count its usage.
+
+        :param system: System prompt
+        :param messages: Conversation messages
+        :param tools: Tool definitions, if any
+        :param max_tokens: Maximum tokens in the reply
+        :return: The API response
+        :raises LLMError: when the model declines the request
+        """
+        request_args: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
             "system": system,
             "messages": messages,
         }
         if tools:
-            kwargs["tools"] = tools
+            request_args["tools"] = tools
         if self.effort:
-            kwargs["output_config"] = {"effort": self.effort}
+            request_args["output_config"] = {"effort": self.effort}
 
         if self.model in FALLBACK_MODELS:
             response = self.client.beta.messages.create(
-                betas=[FALLBACK_BETA], fallbacks="default", **kwargs
+                betas=[FALLBACK_BETA], fallbacks="default", **request_args
             )
         else:
-            response = self.client.messages.create(**kwargs)
+            response = self.client.messages.create(**request_args)
 
         self.usage.calls += 1
         usage = getattr(response, "usage", None)
@@ -117,7 +148,14 @@ class LLM:
         return response
 
     def ask(self, system: str, prompt: str, max_tokens: int = DEFAULT_MAX_TOKENS) -> str:
-        """Single-turn helper: send one user prompt, return the reply text."""
+        """
+        Send one user prompt and return the reply text.
+
+        :param system: System prompt
+        :param prompt: User prompt
+        :param max_tokens: Maximum tokens in the reply
+        :return: The reply text
+        """
         response = self.create(
             system=system,
             messages=[{"role": "user", "content": prompt}],

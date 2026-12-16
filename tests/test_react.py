@@ -8,6 +8,14 @@ STYLE = "colormap: viridis\nscheme: natural_breaks\nclasses: 6\nlog_scale: yes"
 
 
 def step(thought, action, extra=""):
+    """
+    Build a fake ReAct reply with a thought and an action.
+
+    :param thought: Thought text
+    :param action: Action name
+    :param extra: Extra lines after the action, such as a map style
+    :return: A fake text response
+    """
     return text_response(f"Thought: {thought}\nAction: {action}\n{extra}")
 
 
@@ -21,10 +29,23 @@ def step(thought, action, extra=""):
     ],
 )
 def test_parse_step(text, expected):
+    """
+    Check that a reply is parsed into a thought and a lower-case action.
+
+    :param text: Reply text from the model
+    :param expected: Expected thought and action
+    """
     assert parse_step(text) == expected
 
 
 def test_happy_path_builds_map_and_feeds_observations_back(make_llm, toolkit, tmp_path):
+    """
+    Check that a full run draws the map and feeds each observation into the next prompt.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    :param tmp_path: Temporary directory from pytest
+    """
     llm, client = make_llm(
         {
             "ReAct": [
@@ -50,13 +71,22 @@ def test_happy_path_builds_map_and_feeds_observations_back(make_llm, toolkit, tm
     # The fourth prompt must contain the observation produced by the third action.
     fourth_prompt = client.requests[3]["messages"][0]["content"]
     assert "Observation: Computed density" in fourth_prompt
-    map_observation = [e for e in result.trace.entries if e.get("action") == "create_map"][0]
+    map_observation = [
+        entry for entry in result.trace.entries if entry.get("action") == "create_map"
+    ][0]
     assert "'colormap': 'viridis'" in map_observation["content"]
     assert result.trace.path.exists()
     assert llm.usage.calls == 5
 
 
 def test_recovers_from_an_out_of_order_action(make_llm, toolkit, tmp_path):
+    """
+    Check that an out-of-order action returns an error observation and the run recovers.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    :param tmp_path: Temporary directory from pytest
+    """
     llm, client = make_llm(
         {
             "ReAct": [
@@ -76,6 +106,12 @@ def test_recovers_from_an_out_of_order_action(make_llm, toolkit, tmp_path):
 
 
 def test_unknown_action_and_early_finish_are_observations(make_llm, toolkit):
+    """
+    Check that an unknown action and an early finish are returned as observations.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
     llm, client = make_llm(
         {
             "ReAct": [
@@ -92,7 +128,19 @@ def test_unknown_action_and_early_finish_are_observations(make_llm, toolkit):
 
 
 def test_tool_exceptions_become_observations(make_llm, toolkit):
+    """
+    Check that a tool exception is returned to the agent as an observation.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
+
     def broken():
+        """
+        Fail as an unreachable census server would.
+
+        :raises ConnectionError: always
+        """
         raise ConnectionError("census.gov unreachable")
 
     toolkit.fetch_population = broken
@@ -103,6 +151,12 @@ def test_tool_exceptions_become_observations(make_llm, toolkit):
 
 
 def test_stops_at_max_steps(make_llm, toolkit):
+    """
+    Check that the agent stops after the maximum number of steps.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
     llm, _ = make_llm({"ReAct": [step("Again.", "fetch_census_data")] * 3})
     result = ReActAgent(llm=llm, toolkit=toolkit, log_dir=None, echo=False, max_steps=3).run()
     assert not result.success

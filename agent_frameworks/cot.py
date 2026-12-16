@@ -1,14 +1,3 @@
-"""Chain-of-thought: plan every step up front, analyse each one, run in order.
-
-The agent asks the model for a full plan before touching any data. Then, for each
-step, the model writes an explicit analysis and the agent executes the step. Unlike
-ReAct it does not re-plan from observations: the chain is linear and stops at the
-first error. The written chain is the point. It is logged in full, and the analysis
-of the map step is what sets the map style.
-
-Wei et al., "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models" (2022).
-"""
-
 from __future__ import annotations
 
 import re
@@ -35,10 +24,7 @@ OPERATIONS = {
 # Executable operations, in the only order that works.
 REQUIRED_ORDER = ["fetch_census_data", "fetch_boundaries", "compute_density", "create_map"]
 
-# The written analysis is a work product the agent logs and acts on. Prompts ask for an
-# analysis of the step, not for the model's own reasoning: wording such as "state your
-# reasoning" or "think step by step" can trip the API's reasoning_extraction safeguard,
-# which refuses the request (observed on Claude Opus 5.5).
+# Prompts ask for an "analysis"; "state your reasoning" can trip a reasoning_extraction refusal.
 SYSTEM = (
     "You are a careful data scientist. Before each step of a data pipeline runs, you write a "
     "short technical analysis of that step: its preconditions, its risks and how to check "
@@ -66,17 +52,30 @@ could go wrong, and how to check that it worked. {extra}"""
 
 @dataclass
 class PlanStep:
+    """
+    One step of the chain-of-thought plan.
+
+    :param operation: Operation name from OPERATIONS
+    :param title: Short title of the step
+    :param reasoning: Purpose of the step, as written in the plan
+    """
+
     operation: str
     title: str
     reasoning: str = ""
 
 
 def parse_plan(text: str) -> list[PlanStep]:
-    """Read ``Step n [operation]: title`` blocks from the planner's reply."""
+    """
+    Read "Step n [operation]: title" blocks from the planner's reply.
+
+    :param text: Raw planner reply
+    :return: Plan steps with known operations, in order
+    """
     steps: list[PlanStep] = []
     header = re.compile(r"step\s*\d+\s*\[\s*([a-z_]+)\s*\]\s*:?\s*(.*)", re.IGNORECASE)
-    for raw in text.splitlines():
-        line = raw.replace("*", "").replace("#", "").replace("`", "").strip()
+    for raw_line in text.splitlines():
+        line = raw_line.replace("*", "").replace("#", "").replace("`", "").strip()
         match = header.match(line)
         if match:
             operation = match.group(1).lower()
@@ -89,16 +88,34 @@ def parse_plan(text: str) -> list[PlanStep]:
 
 
 def plan_is_executable(steps: list[PlanStep]) -> bool:
-    """True when the plan runs every required operation once, in a workable order."""
-    executable = [s.operation for s in steps if s.operation != "analyze"]
+    """
+    Check that the plan runs every required operation once, in a workable order.
+
+    :param steps: Parsed plan steps
+    :return: True when the executable steps match REQUIRED_ORDER
+    """
+    executable = [step.operation for step in steps if step.operation != "analyze"]
     return executable == REQUIRED_ORDER
 
 
 def canonical_plan() -> list[PlanStep]:
-    return [PlanStep(op, OPERATIONS[op]) for op in REQUIRED_ORDER]
+    """
+    Build the fallback plan that runs each required operation in order.
+
+    :return: Plan steps for REQUIRED_ORDER
+    """
+    return [PlanStep(operation, OPERATIONS[operation]) for operation in REQUIRED_ORDER]
 
 
 class ChainOfThoughtAgent:
+    """
+    Chain-of-Thought agent that plans every step up front to build a population density map.
+    For each step the model writes an analysis, then the agent runs the step. It does not
+    re-plan from results: the chain is linear and stops at the first error. The analysis of
+    the map step sets the map style.
+    Based on Wei et al., "Chain-of-Thought Prompting Elicits Reasoning in LLMs" (2022).
+    """
+
     framework = "Chain-of-Thought"
 
     def __init__(
@@ -108,6 +125,14 @@ class ChainOfThoughtAgent:
         log_dir: str | Path | None = "logs",
         echo: bool = True,
     ):
+        """
+        Initialize the Chain-of-Thought agent.
+
+        :param llm: Model client; a default LLM is created when omitted
+        :param toolkit: Census data and mapping tools; a default toolkit is created when omitted
+        :param log_dir: Directory for the trace log, or None to skip writing it
+        :param echo: Whether to print each trace step
+        """
         self.llm = llm or LLM()
         self.toolkit = toolkit or CensusToolkit()
         self.trace = Trace("cot", log_dir, echo)
@@ -116,6 +141,12 @@ class ChainOfThoughtAgent:
         self.style: MapStyle | None = None
 
     def plan(self, task: str) -> list[PlanStep]:
+        """
+        Ask the model for a plan, falling back to the canonical plan if it cannot run.
+
+        :param task: Task description given to the model
+        :return: Plan steps to execute
+        """
         operations = "\n".join(f"- {name}: {desc}" for name, desc in OPERATIONS.items())
         reply = self.llm.ask(SYSTEM, PLAN_PROMPT.format(task=task, operations=operations), 3000)
         self.trace.add("plan", reply)
@@ -130,6 +161,11 @@ class ChainOfThoughtAgent:
         return steps
 
     def _known(self) -> str:
+        """
+        Describe the data loaded so far.
+
+        :return: One line per loaded dataset, or a placeholder when nothing is loaded
+        """
         lines = []
         if self.data["population"] is not None:
             lines.append(f"- population rows: {len(self.data['population'])}")
@@ -140,6 +176,13 @@ class ChainOfThoughtAgent:
         return "\n".join(lines) or "- nothing yet"
 
     def reason(self, task: str, step: PlanStep) -> str:
+        """
+        Ask the model for an analysis of one step and log it.
+
+        :param task: Task description given to the model
+        :param step: Plan step to analyse
+        :return: The model's analysis text
+        """
         extra = ""
         if step.operation == "create_map":
             extra = f"End your answer with exactly these four lines:\n{STYLE_FORMAT}"
@@ -156,29 +199,43 @@ class ChainOfThoughtAgent:
         return reasoning
 
     def execute(self, step: PlanStep, reasoning: str) -> str:
-        op = step.operation
-        if op == "analyze":
+        """
+        Run one plan step.
+
+        :param step: Plan step to run
+        :param reasoning: Analysis text for the step, read for map style lines
+        :return: A short description of the result
+        :raises ValueError: when the step has an unknown operation
+        """
+        operation = step.operation
+        if operation == "analyze":
             return "Reasoning step; nothing to execute."
-        if op == "fetch_census_data":
+        if operation == "fetch_census_data":
             self.data["population"] = self.toolkit.fetch_population()
             return f"Loaded {len(self.data['population'])} population rows."
-        if op == "fetch_boundaries":
+        if operation == "fetch_boundaries":
             self.data["boundaries"] = self.toolkit.fetch_boundaries()
             return f"Loaded {len(self.data['boundaries'])} boundary polygons."
-        if op == "compute_density":
+        if operation == "compute_density":
             self.data["density"] = self.toolkit.compute_density(
                 self.data["population"], self.data["boundaries"]
             )
             return f"Density summary: {density_summary(self.data['density'])}"
-        if op == "create_map":
+        if operation == "create_map":
             self.style = parse_map_style(reasoning, MapStyle())
             self.output_path = self.toolkit.plot(
                 self.data["density"], "us_population_density_cot.png", self.style
             )
             return f"Map saved to {self.output_path} with style {self.style.as_dict()}."
-        raise ValueError(f"Unknown operation {op}")
+        raise ValueError(f"Unknown operation {operation}")
 
     def reflect(self, task: str) -> str:
+        """
+        Ask the model whether the chain met the task and log its answer.
+
+        :param task: Task description given to the model
+        :return: The model's reflection text
+        """
         reflection = self.llm.ask(
             SYSTEM,
             f"Task: {task}\nResult:\n{self._known()}\n- map style: "
@@ -191,6 +248,12 @@ class ChainOfThoughtAgent:
         return reflection
 
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        """
+        Plan, then analyse and run each step in order, stopping at the first error.
+
+        :param task: Task description
+        :return: Result with success flag, output path, steps run and trace
+        """
         steps = self.plan(task)
         executed: list[str] = []
         error = ""
@@ -198,7 +261,7 @@ class ChainOfThoughtAgent:
             reasoning = self.reason(task, step)
             try:
                 outcome = self.execute(step, reasoning)
-            except Exception as exc:  # a chain is linear: stop at the first broken link
+            except Exception as exc:  # the chain is linear, so stop at the first error
                 error = f"{step.operation} failed: {type(exc).__name__}: {exc}"
                 self.trace.add("error", error, actor=step.operation)
                 break
@@ -214,5 +277,5 @@ class ChainOfThoughtAgent:
             steps=executed,
             summary=error or reflection,
             trace=self.trace,
-            extra={"plan": [s.operation for s in steps]},
+            extra={"plan": [step.operation for step in steps]},
         )

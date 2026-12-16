@@ -21,10 +21,11 @@ from agent_frameworks.census import (
 
 from .conftest import make_boundaries, make_population
 
-# ------------------------------------------------------------------ population
-
 
 def test_snapshot_covers_states_dc_and_puerto_rico():
+    """
+    Check the bundled population snapshot covers all states, DC and Puerto Rico.
+    """
     df = load_population_snapshot()
     assert len(df) == 52
     assert {"11", "72", "06", "56"} <= set(df["state"])  # DC, PR, CA, WY
@@ -34,7 +35,20 @@ def test_snapshot_covers_states_dc_and_puerto_rico():
 
 
 def test_fetch_population_without_key_uses_snapshot(monkeypatch):
+    """
+    Check that fetching population without an API key uses the snapshot, not the network.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    """
+
     def no_network(*args, **kwargs):
+        """
+        Fail the test if the network is called.
+
+        :param args: Positional arguments of the HTTP call
+        :param kwargs: Keyword arguments of the HTTP call
+        :raises AssertionError: always
+        """
         raise AssertionError("must not call the network without a key")
 
     monkeypatch.setattr(census.requests, "get", no_network)
@@ -43,12 +57,33 @@ def test_fetch_population_without_key_uses_snapshot(monkeypatch):
 
 
 def _response(json_body=None, status=200, headers=None, redirect=False):
+    """
+    Build a fake HTTP response.
+
+    :param json_body: Body returned by json(), or None for a non-JSON body
+    :param status: HTTP status code
+    :param headers: Response headers
+    :param redirect: Whether the response is a redirect
+    :return: An object shaped like a requests response
+    """
+
     def json_method():
+        """
+        Return the JSON body of the fake response.
+
+        :return: The JSON body
+        :raises ValueError: when the body is not JSON
+        """
         if json_body is None:
             raise ValueError("not json")
         return json_body
 
     def raise_for_status():
+        """
+        Raise an error for an HTTP error status.
+
+        :raises RuntimeError: when the status is 400 or above
+        """
         if status >= 400:
             raise RuntimeError(f"HTTP {status}")
 
@@ -62,9 +97,23 @@ def _response(json_body=None, status=200, headers=None, redirect=False):
 
 
 def test_fetch_population_with_key_parses_api_rows(monkeypatch):
+    """
+    Check that API rows are parsed into a zero-padded population table.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    """
     seen = {}
 
     def fake_get(url, params, timeout, allow_redirects):
+        """
+        Record the request parameters and return a two-state API response.
+
+        :param url: Requested URL
+        :param params: Query parameters
+        :param timeout: Request timeout
+        :param allow_redirects: Whether redirects are followed
+        :return: A fake API response
+        """
         seen.update(params)
         return _response(
             [
@@ -84,10 +133,24 @@ def test_fetch_population_with_key_parses_api_rows(monkeypatch):
 
 
 def test_fetch_population_reads_key_from_environment(monkeypatch):
+    """
+    Check that the Census API key is read from the environment.
+
+    :param monkeypatch: Pytest fixture to set the environment and patch the HTTP call
+    """
     monkeypatch.setenv("CENSUS_API_KEY", "from-env")
     seen = {}
 
     def fake_get(url, params, timeout, allow_redirects):
+        """
+        Record the request parameters and return a one-state API response.
+
+        :param url: Requested URL
+        :param params: Query parameters
+        :param timeout: Request timeout
+        :param allow_redirects: Whether redirects are followed
+        :return: A fake API response
+        """
         seen.update(params)
         return _response([["NAME", "B01003_001E", "state"], ["Ohio", "11780017", "39"]])
 
@@ -105,7 +168,13 @@ def test_fetch_population_reads_key_from_environment(monkeypatch):
     ],
 )
 def test_fetch_population_rejected_key_raises_clear_error(monkeypatch, response):
-    monkeypatch.setattr(census.requests, "get", lambda *a, **k: response)
+    """
+    Check that a rejected API key raises a CensusAPIError.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    :param response: Fake response the API returns for a bad key
+    """
+    monkeypatch.setattr(census.requests, "get", lambda *args, **kwargs: response)
     with pytest.raises(CensusAPIError):
         fetch_population(api_key="bad")
 
@@ -121,7 +190,21 @@ SECRET = "s3cr3t-census-key"
     ],
 )
 def test_network_errors_never_expose_the_key(monkeypatch, failure):
+    """
+    Check that network errors do not show the API key.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    :param failure: Network exception raised by the HTTP call
+    """
+
     def fail(*args, **kwargs):
+        """
+        Raise the network failure under test.
+
+        :param args: Positional arguments of the HTTP call
+        :param kwargs: Keyword arguments of the HTTP call
+        :raises Exception: the parametrized network failure
+        """
         raise failure
 
     monkeypatch.setattr(census.requests, "get", fail)
@@ -132,16 +215,24 @@ def test_network_errors_never_expose_the_key(monkeypatch, failure):
 
 
 def test_http_errors_never_expose_the_key(monkeypatch):
-    monkeypatch.setattr(census.requests, "get", lambda *a, **k: _response(status=503))
+    """
+    Check that HTTP errors do not show the API key.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    """
+    monkeypatch.setattr(census.requests, "get", lambda *args, **kwargs: _response(status=503))
     with pytest.raises(CensusAPIError, match="HTTP 503") as caught:
         fetch_population(api_key=SECRET)
     assert SECRET not in str(caught.value)
 
 
-# ------------------------------------------------------------------ boundaries
-
-
 def test_fetch_boundaries_reads_zipped_shapefile(monkeypatch, tmp_path):
+    """
+    Check that boundaries are read from a zipped shapefile with zero-padded FIPS codes.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    :param tmp_path: Temporary directory from pytest
+    """
     shp_dir = tmp_path / "shp"
     shp_dir.mkdir()
     gdf = make_boundaries()
@@ -164,6 +255,11 @@ def test_fetch_boundaries_reads_zipped_shapefile(monkeypatch, tmp_path):
 
 
 def test_fetch_boundaries_without_shapefile_raises(monkeypatch):
+    """
+    Check that a zip file without a shapefile raises a ValueError.
+
+    :param monkeypatch: Pytest fixture to patch the HTTP call
+    """
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("readme.txt", "no shapes here")
@@ -178,10 +274,10 @@ def test_fetch_boundaries_without_shapefile_raises(monkeypatch):
         fetch_boundaries("https://example.test/empty.zip")
 
 
-# ------------------------------------------------------------------ density
-
-
 def test_compute_density_uses_land_area_and_drops_non_contiguous():
+    """
+    Check that density uses land area and drops non-contiguous states.
+    """
     gdf = compute_density(make_population(), make_boundaries())
     assert "AK" not in set(gdf["STUSPS"]) and "PR" not in set(gdf["STUSPS"])
     alpha = gdf.set_index("STUSPS").loc["AA"]
@@ -191,6 +287,9 @@ def test_compute_density_uses_land_area_and_drops_non_contiguous():
 
 
 def test_compute_density_without_aland_uses_equal_area_projection():
+    """
+    Check that density without ALAND uses an equal-area projection.
+    """
     boundaries = make_boundaries().drop(columns="ALAND")
     gdf = compute_density(make_population(), boundaries, exclude=())
     assert len(gdf) == len(boundaries)
@@ -201,25 +300,31 @@ def test_compute_density_without_aland_uses_equal_area_projection():
 
 
 def test_compute_density_custom_exclusions():
+    """
+    Check that a custom exclusion list replaces the default one.
+    """
     gdf = compute_density(make_population(), make_boundaries(), exclude=["AA"])
     assert "AA" not in set(gdf["STUSPS"]) and "AK" in set(gdf["STUSPS"])
 
 
 def test_compute_density_errors_when_nothing_matches():
+    """
+    Check that density raises a ValueError when no states match.
+    """
     population = make_population().assign(state="99")
     with pytest.raises(ValueError, match="No states matched"):
         compute_density(population, make_boundaries())
 
 
 def test_density_summary():
+    """
+    Check the density summary names the densest and sparsest states.
+    """
     summary = density_summary(compute_density(make_population(), make_boundaries()))
     assert summary["states"] == 7
     assert summary["densest"] == "Alpha"
     assert summary["sparsest"] == "Golf"
     assert summary["min"] < summary["median"] < summary["max"]
-
-
-# ------------------------------------------------------------------ style + map
 
 
 @pytest.mark.parametrize(
@@ -242,10 +347,19 @@ def test_density_summary():
     ],
 )
 def test_parse_map_style(text, expected):
+    """
+    Check that map style text is parsed and invalid values fall back to defaults.
+
+    :param text: Map style text from the model
+    :param expected: Expected MapStyle
+    """
     assert parse_map_style(text) == expected
 
 
 def test_map_style_validated_clamps_values():
+    """
+    Check that validation replaces unknown values and clamps the class count.
+    """
     style = MapStyle("not-a-cmap", "bogus", 1, True).validated()
     assert style == MapStyle("YlOrRd", "quantiles", 3, True)
 
@@ -253,6 +367,13 @@ def test_map_style_validated_clamps_values():
 @pytest.mark.parametrize("scheme", list(census.SCHEMES))
 @pytest.mark.parametrize("log_scale", [False, True])
 def test_plot_choropleth_writes_png(tmp_path, scheme, log_scale):
+    """
+    Check that the choropleth is written as a PNG for every scheme.
+
+    :param tmp_path: Temporary directory from pytest
+    :param scheme: Classification scheme
+    :param log_scale: Whether to classify on a log scale
+    """
     gdf = compute_density(make_population(), make_boundaries())
     path = plot_choropleth(
         gdf, tmp_path / "nested" / "map.png", MapStyle("Blues", scheme, 5, log_scale)
@@ -262,6 +383,11 @@ def test_plot_choropleth_writes_png(tmp_path, scheme, log_scale):
 
 
 def test_plot_choropleth_caps_classes_at_distinct_values(tmp_path):
+    """
+    Check that the map renders when there are fewer values than classes.
+
+    :param tmp_path: Temporary directory from pytest
+    """
     gdf = compute_density(make_population(), make_boundaries()).head(3)
     path = plot_choropleth(gdf, tmp_path / "small.png", MapStyle(classes=9))
     assert path.exists()
@@ -269,6 +395,11 @@ def test_plot_choropleth_caps_classes_at_distinct_values(tmp_path):
 
 @pytest.mark.parametrize("log_scale", [False, True])
 def test_describe_map_reports_what_a_reviewer_can_check(log_scale):
+    """
+    Check that the map description reports the facts a reviewer can check.
+
+    :param log_scale: Whether to classify on a log scale
+    """
     gdf = compute_density(make_population(), make_boundaries())
     style = MapStyle(colormap="viridis", scheme="quantiles", classes=3, log_scale=log_scale)
     facts = describe_map(gdf, style)

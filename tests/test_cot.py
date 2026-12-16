@@ -26,8 +26,11 @@ Step 6 [teleport]: not a real operation
 
 
 def test_parse_plan_reads_operations_titles_and_reasoning():
+    """
+    Check that a plan is parsed into known operations with titles and reasoning.
+    """
     steps = parse_plan(PLAN)
-    assert [s.operation for s in steps] == [
+    assert [step.operation for step in steps] == [
         "analyze",
         "fetch_census_data",
         "fetch_boundaries",
@@ -39,6 +42,9 @@ def test_parse_plan_reads_operations_titles_and_reasoning():
 
 
 def test_plan_is_executable():
+    """
+    Check that only complete plans in a valid order are executable.
+    """
     assert plan_is_executable(parse_plan(PLAN))
     assert plan_is_executable(canonical_plan())
     reordered = [PlanStep("fetch_boundaries", ""), *canonical_plan()[:1], *canonical_plan()[2:]]
@@ -47,6 +53,13 @@ def test_plan_is_executable():
 
 
 def test_happy_path_reasoning_sets_the_map_style(make_llm, toolkit, tmp_path):
+    """
+    Check that a full run succeeds and the map-step reasoning sets the map style.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    :param tmp_path: Temporary directory from pytest
+    """
     style_reasoning = (
         "The data is heavily right-skewed, so classes must follow the data.\n"
         "colormap: magma\nscheme: fisher_jenks\nclasses: 6\nlog_scale: yes"
@@ -85,6 +98,12 @@ def test_happy_path_reasoning_sets_the_map_style(make_llm, toolkit, tmp_path):
 
 
 def test_unusable_plan_falls_back_to_canonical(make_llm, toolkit):
+    """
+    Check that an unusable plan is rejected and replaced by the canonical plan.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
     llm, _ = make_llm(
         {
             "": [
@@ -97,11 +116,23 @@ def test_unusable_plan_falls_back_to_canonical(make_llm, toolkit):
     result = ChainOfThoughtAgent(llm=llm, toolkit=toolkit, log_dir=None, echo=False).run()
     assert result.success
     assert "plan_rejected" in result.trace.kinds()
-    assert result.extra["plan"] == [s.operation for s in canonical_plan()]
+    assert result.extra["plan"] == [step.operation for step in canonical_plan()]
 
 
 def test_error_stops_the_chain_without_reflection(make_llm, toolkit):
+    """
+    Check that a failing step stops the chain before reflection.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
+
     def broken():
+        """
+        Fail as a broken data fetch would.
+
+        :raises RuntimeError: always
+        """
         raise RuntimeError("bad data")
 
     toolkit.fetch_population = broken

@@ -1,5 +1,3 @@
-"""Reasoning traces and the result object every framework returns."""
-
 from __future__ import annotations
 
 import json
@@ -10,14 +8,21 @@ from typing import Any
 
 
 class Trace:
-    """An ordered record of what an agent thought and did.
+    """
+    Records an agent's reasoning steps and writes them to a JSON log.
 
-    Each entry is written to ``<log_dir>/<agent>_<timestamp>.json`` as it is added,
-    so a crashed run still leaves its trace behind. Pass ``log_dir=None`` to keep
-    the trace in memory only.
+    Each entry is saved as it is added, so a crashed run still leaves its trace.
+    Pass ``log_dir=None`` to keep the trace in memory only.
     """
 
     def __init__(self, agent: str, log_dir: str | Path | None = "logs", echo: bool = True):
+        """
+        Initialize the trace and create its log folder.
+
+        :param agent: Name of the agent, used in the log file name
+        :param log_dir: Folder for the JSON log, or None to keep the trace in memory
+        :param echo: Whether to print each entry as it is added
+        """
         self.agent = agent
         self.echo = echo
         self.entries: list[dict[str, Any]] = []
@@ -28,6 +33,14 @@ class Trace:
             self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def add(self, kind: str, content: str, **extra: Any) -> dict[str, Any]:
+        """
+        Add an entry to the trace, print it and save the log.
+
+        :param kind: Kind of step, such as thought, action or observation
+        :param content: Text of the step
+        :param extra: Extra fields to store with the entry
+        :return: The new entry
+        """
         entry = {
             "step": len(self.entries) + 1,
             "kind": kind,
@@ -46,16 +59,34 @@ class Trace:
         return entry
 
     def kinds(self) -> list[str]:
+        """
+        List the kind of each entry in order.
+
+        :return: The kinds of all entries
+        """
         return [entry["kind"] for entry in self.entries]
 
     def save(self) -> None:
+        """
+        Write all entries to the log file, if there is one.
+        """
         if self.path is not None:
             self.path.write_text(json.dumps(self.entries, indent=2, default=str))
 
 
 @dataclass
 class AgentResult:
-    """What every framework returns, so they can be compared like for like."""
+    """
+    The result every framework returns, so they can be compared like for like.
+
+    :param framework: Name of the framework
+    :param success: Whether a map was made
+    :param output_path: Path of the saved map, or None
+    :param steps: Names of the steps the agent took
+    :param summary: Final summary text from the agent
+    :param trace: Reasoning trace of the run
+    :param extra: Extra metrics specific to the framework
+    """
 
     framework: str
     success: bool
@@ -66,6 +97,11 @@ class AgentResult:
     extra: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
+        """
+        Convert the result to a plain dictionary for JSON output.
+
+        :return: The result fields as a dictionary
+        """
         return {
             "framework": self.framework,
             "success": self.success,

@@ -1,5 +1,3 @@
-"""Six agent architectures applied to one task: a US population density map."""
-
 from .cot import ChainOfThoughtAgent
 from .llm import LLM
 from .mrkl import MRKLAgent

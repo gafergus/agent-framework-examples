@@ -1,5 +1,3 @@
-"""Command line entry point: ``map-agents <framework>`` or ``python -m agent_frameworks``."""
-
 from __future__ import annotations
 
 import argparse
@@ -23,38 +21,56 @@ DESCRIPTIONS = {
 
 
 def build_parser() -> argparse.ArgumentParser:
+    """
+    Build the command line parser with one subcommand per framework plus compare.
+
+    :return: The argument parser
+    """
     parser = argparse.ArgumentParser(
         prog="map-agents",
         description="Build a US population density map with different agent architectures.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(dest="command", required=True)
 
-    def common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--output-dir", default="outputs", help="where maps are saved")
-        p.add_argument("--log-dir", default="logs", help="where reasoning traces are saved")
-        p.add_argument(
+    def common(subparser: argparse.ArgumentParser) -> None:
+        """
+        Add the options shared by every subcommand.
+
+        :param subparser: Subcommand parser to add the options to
+        """
+        subparser.add_argument("--output-dir", default="outputs", help="where maps are saved")
+        subparser.add_argument("--log-dir", default="logs", help="where reasoning traces are saved")
+        subparser.add_argument(
             "--model", default=None, help="model ID (default: $ANTHROPIC_MODEL or claude-opus-5-5)"
         )
-        p.add_argument("--quiet", action="store_true", help="do not print each reasoning step")
+        subparser.add_argument(
+            "--quiet", action="store_true", help="do not print each reasoning step"
+        )
 
     for key, help_text in DESCRIPTIONS.items():
-        p = sub.add_parser(key, help=help_text, description=help_text)
-        p.add_argument("--task", default=None, help="override the default task text")
-        common(p)
+        subparser = subparsers.add_parser(key, help=help_text, description=help_text)
+        subparser.add_argument("--task", default=None, help="override the default task text")
+        common(subparser)
 
-    p = sub.add_parser("compare", help="run several frameworks and compare them")
-    p.add_argument("--only", nargs="+", choices=list(FRAMEWORKS), help="frameworks to run")
-    p.add_argument("--results-dir", default="agent_results")
-    p.add_argument(
+    subparser = subparsers.add_parser("compare", help="run several frameworks and compare them")
+    subparser.add_argument("--only", nargs="+", choices=list(FRAMEWORKS), help="frameworks to run")
+    subparser.add_argument("--results-dir", default="agent_results")
+    subparser.add_argument(
         "--analysis-only",
         action="store_true",
         help="print the latest saved comparison without calling any API",
     )
-    common(p)
+    common(subparser)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    """
+    Run one framework, or a comparison, from the command line.
+
+    :param argv: Command line arguments, defaults to sys.argv
+    :return: Exit code, 0 on success
+    """
     load_dotenv(find_dotenv(usecwd=True))  # .env in or above the working directory
     args = build_parser().parse_args(argv)
     toolkit = CensusToolkit(output_dir=args.output_dir)
@@ -75,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
                 records = json.loads((folder / "metrics.json").read_text())
             print("\n" + report(records))
             print(f"\nResults, charts and map comparison: {folder}")
-            return 0 if all(r.get("success") for r in records) else 1
+            return 0 if all(record.get("success") for record in records) else 1
 
         llm = LLM(model=args.model)
         agent = FRAMEWORKS[args.command](

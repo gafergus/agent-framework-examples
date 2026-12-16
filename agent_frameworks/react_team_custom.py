@@ -1,12 +1,3 @@
-"""Multi-agent ReAct team, hand-written: no orchestration framework.
-
-The whole orchestration is two nested loops. The outer loop is the supervisor's
-ReAct loop; running one of its actions means running a worker's ReAct loop to
-completion and using the worker's final answer as the supervisor's Observation.
-Compare with ``react_team_langgraph.py``, which runs the same team (same prompts,
-workers and tools) as a LangGraph state graph.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -29,6 +20,14 @@ from .trace import AgentResult, Trace
 
 
 class ReActTeam:
+    """
+    Multi-agent ReAct team written in plain Python, with no orchestration framework.
+
+    The supervisor's ReAct loop is the outer loop. Each of its actions runs one worker's
+    ReAct loop to completion, and the worker's final answer becomes the supervisor's
+    Observation. LangGraphReActTeam runs the same team as a LangGraph state graph.
+    """
+
     framework = "ReAct team (custom)"
     map_filename = "us_population_density_react_team.png"
 
@@ -41,6 +40,16 @@ class ReActTeam:
         max_delegations: int = 10,
         worker_steps: int = 6,
     ):
+        """
+        Initialize the ReAct team.
+
+        :param llm: Model client; a default LLM when None
+        :param toolkit: Census toolkit; a default CensusToolkit when None
+        :param log_dir: Directory for the trace log, or None for no log file
+        :param echo: Whether to print trace steps as they happen
+        :param max_delegations: Most delegations the supervisor may make
+        :param worker_steps: Most actions one worker may take per delegation
+        """
         self.llm = llm or LLM()
         self.tools = TeamTools(toolkit or CensusToolkit(), self.map_filename)
         self.trace = Trace("react_team_custom", log_dir, echo)
@@ -50,19 +59,25 @@ class ReActTeam:
         self.verdict = "none"
 
     def run_worker(self, agent: str, instruction: str) -> str:
-        """Run one worker's ReAct loop and return its final report."""
+        """
+        Run one worker's ReAct loop.
+
+        :param agent: Worker name
+        :param instruction: Instruction the supervisor delegated
+        :return: The worker's final report
+        """
         transcript: list[str] = []
         observation = ""
         for _ in range(self.worker_steps):
             prompt = worker_prompt(agent, instruction, self.tools.listing(), transcript)
-            raw = self.llm.ask(worker_system(agent), prompt, 2000)
-            reply = parse_reply(raw)
-            self.trace.add("thought", reply.thought or raw, actor=agent)
+            response = self.llm.ask(worker_system(agent), prompt, 2000)
+            reply = parse_reply(response)
+            self.trace.add("thought", reply.thought or response, actor=agent)
             if reply.action == FINISH:
                 report = reply.answer or reply.thought
                 self.trace.add("report", report, actor=agent)
                 return report
-            observation = self.tools.execute(agent, reply.action, raw)
+            observation = self.tools.execute(agent, reply.action, response)
             self.trace.add("observation", observation, actor=agent, action=reply.action)
             transcript += [
                 f"Thought: {reply.thought}",
@@ -72,12 +87,18 @@ class ReActTeam:
         return f"{agent} stopped after {self.worker_steps} steps. Last observation: {observation}"
 
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        """
+        Run the supervisor's ReAct loop until it finishes or runs out of turns.
+
+        :param task: The overall task for the team
+        :return: The result with map path, delegations and reviewer verdict
+        """
         transcript: list[str] = []
         answer = ""
         for _ in range(self.max_delegations + 2):
-            raw = self.llm.ask(SUPERVISOR_SYSTEM, supervisor_prompt(task, transcript), 2000)
-            reply = parse_reply(raw)
-            self.trace.add("thought", reply.thought or raw, actor="supervisor")
+            response = self.llm.ask(SUPERVISOR_SYSTEM, supervisor_prompt(task, transcript), 2000)
+            reply = parse_reply(response)
+            self.trace.add("thought", reply.thought or response, actor="supervisor")
             if reply.action == FINISH:
                 answer = reply.answer or reply.thought
                 break

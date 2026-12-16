@@ -1,10 +1,3 @@
-"""The deterministic tools every framework uses: fetch, compute, plot.
-
-The frameworks differ in *how they decide* which tool to call and with what
-arguments. The tools themselves are shared, so the comparison isolates the agent
-pattern rather than differences in data handling.
-"""
-
 from __future__ import annotations
 
 import io
@@ -45,27 +38,27 @@ COLORMAPS = ("YlOrRd", "YlOrBr", "OrRd", "Reds", "Blues", "Purples", "viridis", 
 
 
 class CensusAPIError(RuntimeError):
-    """The Census API did not return data (usually a missing or invalid key)."""
-
-
-# --------------------------------------------------------------------------- data
+    """
+    The Census API did not return data, usually because of a missing or invalid key.
+    """
 
 
 def fetch_population(api_key: str | None = None, timeout: float = 30) -> pd.DataFrame:
-    """Total population by state from the 2022 ACS 5-year estimates (table B01003).
+    """
+    Fetch total population by state from the 2022 ACS 5-year estimates (table B01003).
 
-    With no key (argument or ``$CENSUS_API_KEY``) this returns the bundled snapshot
-    of the same table, because the Census API now rejects keyless requests.
+    With no key the bundled snapshot is used, because the Census API rejects keyless requests.
 
-    :return: DataFrame with columns ``state`` (2-digit FIPS), ``name``, ``population``
-        and an attribute ``attrs["source"]`` naming where the rows came from.
+    :param api_key: Census API key, defaults to $CENSUS_API_KEY
+    :param timeout: Request timeout in seconds
+    :return: DataFrame with state (2-digit FIPS), name and population, source in attrs
+    :raises CensusAPIError: when the Census API does not return data
     """
     key = api_key or os.getenv("CENSUS_API_KEY")
     if not key:
         return load_population_snapshot()
 
-    # requests puts the full URL, key included, into its exception messages. Agents send
-    # tool errors to the model and to trace files, so no such message may leave here.
+    # requests error messages contain the URL and key, so they are not passed on.
     try:
         response = requests.get(
             CENSUS_URL,
@@ -96,7 +89,11 @@ def fetch_population(api_key: str | None = None, timeout: float = 30) -> pd.Data
 
 
 def load_population_snapshot() -> pd.DataFrame:
-    """The bundled copy of ACS 2022 5-year table B01003 by state."""
+    """
+    Load the bundled copy of ACS 2022 5-year table B01003 by state.
+
+    :return: DataFrame with state, name and population
+    """
     snapshot = resources.files("agent_frameworks").joinpath("data", SNAPSHOT_FILE)
     with snapshot.open("r") as handle:
         df = pd.read_csv(handle, dtype={"state": str})
@@ -106,6 +103,12 @@ def load_population_snapshot() -> pd.DataFrame:
 
 
 def _clean_population(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Keep the population columns and normalize their types.
+
+    :param df: Raw population table
+    :return: DataFrame with zero-padded state FIPS and numeric population
+    """
     df = df[["state", "name", "population"]].copy()
     df["state"] = df["state"].astype(str).str.zfill(2)
     df["population"] = pd.to_numeric(df["population"])
@@ -113,13 +116,20 @@ def _clean_population(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def fetch_boundaries(url: str = BOUNDARIES_URL, timeout: float = 120) -> gpd.GeoDataFrame:
-    """US state boundaries from the Census cartographic boundary files (1:20M)."""
+    """
+    Download US state boundaries from the Census cartographic boundary files (1:20M).
+
+    :param url: URL of the zipped shapefile
+    :param timeout: Request timeout in seconds
+    :return: GeoDataFrame of state boundaries
+    :raises ValueError: when the archive has no shapefile
+    """
     response = requests.get(url, timeout=timeout)
     response.raise_for_status()
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as extract_dir:
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            archive.extractall(tmp)
-        shapefiles = list(Path(tmp).glob("*.shp"))
+            archive.extractall(extract_dir)
+        shapefiles = list(Path(extract_dir).glob("*.shp"))
         if not shapefiles:
             raise ValueError(f"No shapefile found in {url}")
         gdf = gpd.read_file(shapefiles[0])
@@ -132,11 +142,16 @@ def compute_density(
     boundaries: gpd.GeoDataFrame,
     exclude: tuple[str, ...] | list[str] = NON_CONTIGUOUS,
 ) -> gpd.GeoDataFrame:
-    """Join population to boundaries and compute people per square kilometre.
+    """
+    Join population to boundaries and compute people per square kilometre.
 
-    Area is land area (``ALAND``, the Census Bureau's own density denominator) when
-    the boundary file has it, otherwise the polygon area in an equal-area projection.
-    Never use a Mercator projection for area: it inflates US states several-fold.
+    Area is land area (ALAND) when present, otherwise polygon area in an equal-area projection.
+
+    :param population: Population table by state
+    :param boundaries: State boundaries
+    :param exclude: State postal codes to leave out
+    :return: GeoDataFrame with area_sq_km and density columns
+    :raises ValueError: when no states match or every state is excluded
     """
     merged = boundaries.merge(
         population[["state", "population"]], left_on="STATEFP", right_on="state", how="inner"
@@ -156,7 +171,12 @@ def compute_density(
 
 
 def density_summary(gdf: gpd.GeoDataFrame) -> dict[str, object]:
-    """Plain numbers an LLM can reason about without seeing the data frame."""
+    """
+    Summarize density as plain numbers an LLM can reason about.
+
+    :param gdf: GeoDataFrame with a density column
+    :return: Count, min, median, mean, max, densest and sparsest state, and max/min ratio
+    """
     density = gdf["density"]
     densest = gdf.loc[density.idxmax()]
     sparsest = gdf.loc[density.idxmin()]
@@ -172,12 +192,16 @@ def density_summary(gdf: gpd.GeoDataFrame) -> dict[str, object]:
     }
 
 
-# --------------------------------------------------------------------------- map
-
-
 @dataclass
 class MapStyle:
-    """The visual choices an agent is allowed to make."""
+    """
+    The visual choices an agent is allowed to make.
+
+    :param colormap: Matplotlib colormap name
+    :param scheme: Classification scheme, a key of SCHEMES
+    :param classes: Number of classes
+    :param log_scale: Whether to classify log10 of density
+    """
 
     colormap: str = "YlOrRd"
     scheme: str = "quantiles"
@@ -185,13 +209,22 @@ class MapStyle:
     log_scale: bool = False
 
     def validated(self) -> MapStyle:
-        """Return a copy with every field forced into its allowed range."""
+        """
+        Return a copy with every field forced into its allowed range.
+
+        :return: A valid MapStyle
+        """
         colormap = self.colormap if self.colormap in colormaps else "YlOrRd"
         scheme = self.scheme if self.scheme in SCHEMES else "quantiles"
         classes = min(max(int(self.classes), 3), 9)
         return MapStyle(colormap, scheme, classes, bool(self.log_scale))
 
     def as_dict(self) -> dict[str, object]:
+        """
+        Convert the style to a dictionary.
+
+        :return: The style fields
+        """
         return asdict(self)
 
 
@@ -204,15 +237,19 @@ STYLE_FORMAT = (
 
 
 def parse_map_style(text: str, default: MapStyle | None = None) -> MapStyle:
-    """Read ``key: value`` style lines (see ``STYLE_FORMAT``) out of free LLM text.
+    """
+    Read key: value style lines (see STYLE_FORMAT) out of free LLM text.
 
-    Unknown or missing values fall back to ``default``. Markdown emphasis and
-    backticks around keys or values are ignored.
+    Markdown emphasis and backticks are ignored.
+
+    :param text: LLM reply text
+    :param default: Style used for unknown or missing values
+    :return: The parsed, validated MapStyle
     """
     style = MapStyle(**(default or MapStyle()).as_dict())
     lookup = {name.lower(): name for name in COLORMAPS}
-    for raw in text.splitlines():
-        line = raw.replace("*", "").replace("`", "").strip().lstrip("-").strip()
+    for raw_line in text.splitlines():
+        line = raw_line.replace("*", "").replace("`", "").strip().lstrip("-").strip()
         match = re.match(r"(colormap|scheme|classes|log_scale)\s*:\s*(.+)", line, re.IGNORECASE)
         if not match:
             continue
@@ -245,7 +282,16 @@ def plot_choropleth(
     title: str = "US Population Density by State",
     source_note: str = SOURCE_NOTE,
 ) -> Path:
-    """Draw and save a choropleth of ``gdf['density']``. Returns the saved path."""
+    """
+    Draw and save a choropleth map of density.
+
+    :param gdf: GeoDataFrame with a density column
+    :param output_path: Path to save the image
+    :param style: Map style, defaults to MapStyle()
+    :param title: Map title
+    :param source_note: Source note shown under the map
+    :return: Path of the saved image
+    """
     style = (style or MapStyle()).validated()
     data = gdf.to_crs(EQUAL_AREA_CRS).copy()
     column = "density"
@@ -259,7 +305,7 @@ def plot_choropleth(
     fig = Figure(figsize=(14, 9))
     ax = fig.add_subplot()
     with warnings.catch_warnings():
-        # mapclassify's optional speed-up; the pure-Python path gives the same classes.
+        # Numba is an optional speed-up for mapclassify.
         warnings.filterwarnings("ignore", message="Numba not installed")
         _draw(data, column, style, classes, legend_title, ax)
     ax.set_title(title, fontsize=16)
@@ -273,6 +319,16 @@ def plot_choropleth(
 
 
 def _draw(data, column: str, style: MapStyle, classes: int, legend_title: str, ax) -> None:
+    """
+    Plot the classified data onto an axis.
+
+    :param data: GeoDataFrame in the equal-area projection
+    :param column: Column to classify
+    :param style: Validated map style
+    :param classes: Number of classes
+    :param legend_title: Legend title
+    :param ax: Matplotlib axis to draw on
+    """
     data.plot(
         column=column,
         cmap=style.colormap,
@@ -286,8 +342,7 @@ def _draw(data, column: str, style: MapStyle, classes: int, legend_title: str, a
     )
 
 
-# What every rendered map already has, whatever style an agent picks. Agents are told
-# this so that they do not ask for changes no tool can make.
+# Fixed map features, told to agents so they do not ask for changes no tool can make.
 MAP_FIXED_FEATURES = (
     "Every map already has, with no setting needed: the title 'US Population Density by "
     "State'; a legend listing each class's value range, titled 'People per sq km' (or "
@@ -300,7 +355,13 @@ MAP_FIXED_FEATURES = (
 
 
 def describe_map(gdf: gpd.GeoDataFrame, style: MapStyle) -> dict[str, object]:
-    """Everything a reviewer can check about a map without seeing the image."""
+    """
+    Describe a map so a reviewer can check it without seeing the image.
+
+    :param gdf: GeoDataFrame with a density column
+    :param style: Map style
+    :return: Title, legend, projection, style, class bounds and counts, and density summary
+    """
     import mapclassify
 
     style = style.validated()
@@ -316,31 +377,46 @@ def describe_map(gdf: gpd.GeoDataFrame, style: MapStyle) -> dict[str, object]:
         "projection": EQUAL_AREA_CRS,
         "source_note": SOURCE_NOTE,
         "style": style.as_dict(),
-        "class_upper_bounds_people_per_sq_km": [round(float(b), 1) for b in bounds],
-        "states_per_class": [int(c) for c in classifier.counts],
+        "class_upper_bounds_people_per_sq_km": [round(float(bound), 1) for bound in bounds],
+        "states_per_class": [int(count) for count in classifier.counts],
         "units_drawn": int(len(gdf)),
         "includes_dc": bool("DC" in set(gdf.get("STUSPS", []))),
         "density_summary": density_summary(gdf),
     }
 
 
-# --------------------------------------------------------------------------- toolkit
-
-
 class CensusToolkit:
-    """Bundles the tools with their configuration so agents can be handed one object.
+    """
+    Bundles the fetch, compute and plot tools so agents can be handed one object.
 
+    Every framework uses the same tools, so the comparison isolates the agent pattern.
     Tests swap in a subclass whose fetch methods return small synthetic data.
     """
 
     def __init__(self, output_dir: str | Path = "outputs", census_api_key: str | None = None):
+        """
+        Initialize the toolkit.
+
+        :param output_dir: Folder where maps are saved
+        :param census_api_key: Census API key, defaults to $CENSUS_API_KEY
+        """
         self.output_dir = Path(output_dir)
         self.census_api_key = census_api_key
 
     def fetch_population(self) -> pd.DataFrame:
+        """
+        Fetch population by state.
+
+        :return: DataFrame with state, name and population
+        """
         return fetch_population(self.census_api_key)
 
     def fetch_boundaries(self) -> gpd.GeoDataFrame:
+        """
+        Fetch US state boundaries.
+
+        :return: GeoDataFrame of state boundaries
+        """
         return fetch_boundaries()
 
     def compute_density(
@@ -349,7 +425,23 @@ class CensusToolkit:
         boundaries: gpd.GeoDataFrame,
         exclude: tuple[str, ...] | list[str] = NON_CONTIGUOUS,
     ) -> gpd.GeoDataFrame:
+        """
+        Join population to boundaries and compute density.
+
+        :param population: Population table by state
+        :param boundaries: State boundaries
+        :param exclude: State postal codes to leave out
+        :return: GeoDataFrame with a density column
+        """
         return compute_density(population, boundaries, exclude)
 
     def plot(self, gdf: gpd.GeoDataFrame, filename: str, style: MapStyle | None = None) -> Path:
+        """
+        Draw a choropleth map and save it in the output folder.
+
+        :param gdf: GeoDataFrame with a density column
+        :param filename: File name for the image
+        :param style: Map style
+        :return: Path of the saved image
+        """
         return plot_choropleth(gdf, self.output_dir / filename, style)

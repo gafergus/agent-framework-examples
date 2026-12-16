@@ -1,14 +1,3 @@
-"""MRKL: a router sends the task through specialised expert modules.
-
-A neural router (the LLM) proposes the order of modules. A symbolic check then
-repairs the plan if it breaks a dependency, because the modules themselves are
-deterministic code that cannot run on data that does not exist yet. Some modules
-are symbolic (data acquisition, processing), some neural (domain knowledge), and
-one is mixed (visualisation: the LLM picks the style, code draws the map).
-
-Karpas et al., "MRKL Systems: A modular, neuro-symbolic architecture" (2022).
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -49,7 +38,12 @@ List the modules to run, in order, one module name per line. A module may appear
 
 
 def parse_route(text: str) -> list[str]:
-    """Module names in the order they first appear in the router's reply."""
+    """
+    Read module names from the router's reply.
+
+    :param text: Raw router reply
+    :return: Module names in the order they first appear
+    """
     route: list[str] = []
     for line in text.splitlines():
         hits = sorted((line.find(name), name) for name in MODULES if name in line)
@@ -60,10 +54,21 @@ def parse_route(text: str) -> list[str]:
 
 
 def repair_route(route: list[str], required: tuple[str, ...] = ("visualization",)) -> list[str]:
-    """Make the route executable: add missing prerequisites, keep the router's order otherwise."""
+    """
+    Make the route executable by adding missing prerequisites, keeping the router's order.
+
+    :param route: Module names proposed by the router
+    :param required: Modules that must run even if the router left them out
+    :return: Module names in an order that respects REQUIRES
+    """
     fixed: list[str] = []
 
     def place(name: str) -> None:
+        """
+        Add a module to the route after its prerequisites.
+
+        :param name: Module name to place
+        """
         if name in fixed:
             return
         for dependency in REQUIRES[name]:
@@ -78,6 +83,13 @@ def repair_route(route: list[str], required: tuple[str, ...] = ("visualization",
 
 
 class MRKLAgent:
+    """
+    MRKL agent that routes the task through expert modules to build a population density map.
+    The LLM router proposes the module order and a symbolic check adds any missing
+    prerequisites. Modules are symbolic (data), neural (knowledge) or mixed (visualization).
+    Based on Karpas et al., "MRKL Systems: A modular, neuro-symbolic architecture" (2022).
+    """
+
     framework = "MRKL"
 
     def __init__(
@@ -87,6 +99,14 @@ class MRKLAgent:
         log_dir: str | Path | None = "logs",
         echo: bool = True,
     ):
+        """
+        Initialize the MRKL agent.
+
+        :param llm: Model client; a default LLM is created when omitted
+        :param toolkit: Census data and mapping tools; a default toolkit is created when omitted
+        :param log_dir: Directory for the trace log, or None to skip writing it
+        :param echo: Whether to print each trace step
+        """
         self.llm = llm or LLM()
         self.toolkit = toolkit or CensusToolkit()
         self.trace = Trace("mrkl", log_dir, echo)
@@ -104,9 +124,13 @@ class MRKLAgent:
             "knowledge": self.knowledge,
         }
 
-    # ------------------------------------------------------------------ router
-
     def route(self, task: str) -> list[str]:
+        """
+        Ask the router for a module order and repair it if needed.
+
+        :param task: Task description given to the router
+        :return: Module names to run, in order
+        """
         modules = "\n".join(f"- {name}: {desc}" for name, desc in MODULES.items())
         reply = self.llm.ask(ROUTER_SYSTEM, ROUTER_PROMPT.format(task=task, modules=modules), 1000)
         proposed = parse_route(reply)
@@ -116,9 +140,13 @@ class MRKLAgent:
             self.trace.add("route_repaired", " -> ".join(plan), actor="symbolic check")
         return plan
 
-    # ------------------------------------------------------------------ modules
-
     def data_acquisition(self, task: str) -> str:
+        """
+        Fetch population and state boundaries into memory.
+
+        :param task: Task description (unused)
+        :return: A short report of the rows and polygons loaded
+        """
         self.memory["population"] = self.toolkit.fetch_population()
         self.memory["boundaries"] = self.toolkit.fetch_boundaries()
         source = self.memory["population"].attrs.get("source", "census")
@@ -128,12 +156,24 @@ class MRKLAgent:
         )
 
     def data_processing(self, task: str) -> str:
+        """
+        Join the data and compute population density.
+
+        :param task: Task description (unused)
+        :return: A summary of the density values
+        """
         self.memory["density"] = self.toolkit.compute_density(
             self.memory["population"], self.memory["boundaries"]
         )
         return f"Density summary: {density_summary(self.memory['density'])}"
 
     def visualization(self, task: str) -> str:
+        """
+        Ask the LLM for a map style and render the choropleth.
+
+        :param task: Task description (unused)
+        :return: The saved map path and style
+        """
         summary = density_summary(self.memory["density"])
         reply = self.llm.ask(
             "You are a cartography expert. Answer only in the requested format.",
@@ -147,6 +187,12 @@ class MRKLAgent:
         return f"Map saved to {path} with style {style.as_dict()}."
 
     def knowledge(self, task: str) -> str:
+        """
+        Ask the LLM to explain the main density pattern.
+
+        :param task: Task description given to the model
+        :return: The model's answer
+        """
         grounding = ""
         if self.memory["density"] is not None:
             grounding = f"\nComputed density summary: {density_summary(self.memory['density'])}"
@@ -159,16 +205,20 @@ class MRKLAgent:
         self.memory["knowledge"].append(answer)
         return answer
 
-    # ------------------------------------------------------------------ run
-
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        """
+        Route the task and run each module in order, stopping at the first failure.
+
+        :param task: Task description
+        :return: Result with success flag, output path, modules run and trace
+        """
         plan = self.route(task)
         executed: list[str] = []
         error = ""
         for name in plan:
             try:
                 output = self.modules[name](task)
-            except Exception as exc:  # stop the pipeline; later modules depend on this one
+            except Exception as exc:  # later modules depend on this one, so stop here
                 error = f"{name} failed: {type(exc).__name__}: {exc}"
                 self.trace.add("error", error, actor=name)
                 break

@@ -1,23 +1,3 @@
-"""Multi-agent ReAct team on LangGraph.
-
-The same team as ``react_team_custom.py`` (same prompts, workers and tools),
-but LangGraph owns the control flow:
-
-* The parent graph has a ``supervisor`` node and one node per worker. A
-  conditional edge routes from the supervisor to the worker it chose, or to END.
-  Every worker node has an edge back to the supervisor.
-* Each worker node is itself a compiled subgraph, its own ReAct loop:
-  ``think`` (one LLM call) -> ``act`` (run the chosen action) -> ``think`` ...
-  until the worker finishes or uses up its steps.
-* All coordination lives in the typed graph state (transcripts, the current
-  delegation, the last report). Data frames stay in the shared workspace, out
-  of the state and out of the prompts.
-
-LangGraph only orchestrates here. Every model call goes through the same
-Anthropic SDK wrapper as the other frameworks, so the comparison isolates the
-orchestration layer. ``LangGraphReActTeam(...).mermaid()`` draws the graph.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -44,15 +24,32 @@ from .trace import AgentResult, Trace
 
 
 class TeamState(TypedDict, total=False):
+    """
+    Graph state shared by the supervisor node and the worker subgraphs.
+
+    :param task: The overall task for the team
+    :param supervisor_transcript: The supervisor's Thought, Action and Observation lines
+    :param supervisor_turns: Number of supervisor turns so far
+    :param delegations: Worker names in the order the supervisor delegated to them
+    :param next_agent: A worker name, "supervisor" (retry) or "end"
+    :param instruction: Instruction for the current worker
+    :param pending_observation: What the supervisor sees on its next turn
+    :param answer: The supervisor's final answer
+    :param worker_transcript: The current worker's Thought, Action and Observation lines
+    :param worker_steps: Number of actions the current worker has taken
+    :param worker_reply: The current worker's last raw reply
+    :param worker_action: The action the current worker chose
+    :param worker_done: Whether the current worker has finished
+    """
+
     task: str
     supervisor_transcript: list[str]
     supervisor_turns: int
     delegations: list[str]
-    next_agent: str  # a worker name, "supervisor" (retry) or "end"
+    next_agent: str
     instruction: str
-    pending_observation: str  # what the supervisor sees on its next turn
+    pending_observation: str
     answer: str
-    # the current worker's loop
     worker_transcript: list[str]
     worker_steps: int
     worker_reply: str
@@ -61,6 +58,15 @@ class TeamState(TypedDict, total=False):
 
 
 class LangGraphReActTeam:
+    """
+    Multi-agent ReAct team on LangGraph, with the same prompts, workers and tools as ReActTeam.
+
+    The parent graph has a supervisor node and one node per worker. A conditional edge
+    routes from the supervisor to the chosen worker or to END, and each worker returns to
+    the supervisor. Each worker node is a compiled think -> act subgraph. LangGraph only
+    orchestrates: model calls use the same LLM wrapper as the other frameworks.
+    """
+
     framework = "ReAct team (LangGraph)"
     map_filename = "us_population_density_react_team_langgraph.png"
 
@@ -73,6 +79,16 @@ class LangGraphReActTeam:
         max_delegations: int = 10,
         worker_steps: int = 6,
     ):
+        """
+        Initialize the team and compile its graph.
+
+        :param llm: Model client; a default LLM when None
+        :param toolkit: Census toolkit; a default CensusToolkit when None
+        :param log_dir: Directory for the trace log, or None for no log file
+        :param echo: Whether to print trace steps as they happen
+        :param max_delegations: Most delegations the supervisor may make
+        :param worker_steps: Most actions one worker may take per delegation
+        """
         self.llm = llm or LLM()
         self.tools = TeamTools(toolkit or CensusToolkit(), self.map_filename)
         self.trace = Trace("react_team_langgraph", log_dir, echo)
@@ -81,9 +97,13 @@ class LangGraphReActTeam:
         self.verdict = "none"
         self.graph = self._build_graph()
 
-    # ------------------------------------------------------------------ supervisor
-
     def _supervisor(self, state: TeamState) -> dict[str, Any]:
+        """
+        Run one supervisor turn: read the last report, then delegate or finish.
+
+        :param state: Current graph state
+        :return: The state update
+        """
         transcript = list(state.get("supervisor_transcript", []))
         if state.get("pending_observation"):
             transcript.append(f"Observation: {state['pending_observation']}")
@@ -96,9 +116,11 @@ class LangGraphReActTeam:
                 "supervisor_turns": turns,
             }
 
-        raw = self.llm.ask(SUPERVISOR_SYSTEM, supervisor_prompt(state["task"], transcript), 2000)
-        reply = parse_reply(raw)
-        self.trace.add("thought", reply.thought or raw, actor="supervisor")
+        response = self.llm.ask(
+            SUPERVISOR_SYSTEM, supervisor_prompt(state["task"], transcript), 2000
+        )
+        reply = parse_reply(response)
+        self.trace.add("thought", reply.thought or response, actor="supervisor")
         transcript.append(f"Thought: {reply.thought}")
         update: dict[str, Any] = {"supervisor_turns": turns, "pending_observation": ""}
 
@@ -138,7 +160,7 @@ class LangGraphReActTeam:
             "delegations": [*delegations, reply.agent],
             "next_agent": reply.agent,
             "instruction": reply.instruction,
-            # a fresh, isolated context for the worker
+            # Fresh, isolated context for the worker.
             "worker_transcript": [],
             "worker_steps": 0,
             "worker_done": False,
@@ -146,20 +168,35 @@ class LangGraphReActTeam:
 
     @staticmethod
     def _route_from_supervisor(state: TeamState) -> str:
+        """
+        Pick the node that follows the supervisor.
+
+        :param state: Current graph state
+        :return: A worker name, "supervisor" or END
+        """
         target = state.get("next_agent", "end")
         return END if target == "end" else target
 
-    # ------------------------------------------------------------------ workers
-
     def _worker_graph(self, agent: str) -> Any:
-        """One worker's ReAct loop as a compiled subgraph: think <-> act."""
+        """
+        Build one worker's ReAct loop as a compiled subgraph: think <-> act.
+
+        :param agent: Worker name
+        :return: The compiled worker subgraph
+        """
 
         def think(state: TeamState) -> dict[str, Any]:
+            """
+            Ask the worker for its next Thought and Action.
+
+            :param state: Current graph state
+            :return: The state update
+            """
             transcript = state.get("worker_transcript", [])
             prompt = worker_prompt(agent, state["instruction"], self.tools.listing(), transcript)
-            raw = self.llm.ask(worker_system(agent), prompt, 2000)
-            reply = parse_reply(raw)
-            self.trace.add("thought", reply.thought or raw, actor=agent)
+            response = self.llm.ask(worker_system(agent), prompt, 2000)
+            reply = parse_reply(response)
+            self.trace.add("thought", reply.thought or response, actor=agent)
             lines = [*transcript, f"Thought: {reply.thought}", f"Action: {reply.action}"]
             if reply.action == FINISH:
                 report = reply.answer or reply.thought
@@ -171,9 +208,19 @@ class LangGraphReActTeam:
                     "worker_done": True,
                     "pending_observation": report,
                 }
-            return {"worker_transcript": lines, "worker_reply": raw, "worker_action": reply.action}
+            return {
+                "worker_transcript": lines,
+                "worker_reply": response,
+                "worker_action": reply.action,
+            }
 
         def act(state: TeamState) -> dict[str, Any]:
+            """
+            Run the action the worker chose and record the Observation.
+
+            :param state: Current graph state
+            :return: The state update
+            """
             observation = self.tools.execute(agent, state["worker_action"], state["worker_reply"])
             self.trace.add("observation", observation, actor=agent, action=state["worker_action"])
             steps = state.get("worker_steps", 0) + 1
@@ -189,6 +236,12 @@ class LangGraphReActTeam:
             return update
 
         def after(state: TeamState) -> str:
+            """
+            Decide whether the worker loop goes on.
+
+            :param state: Current graph state
+            :return: END when the worker is done, else "next"
+            """
             return END if state.get("worker_done") else "next"
 
         builder = StateGraph(TeamState)
@@ -199,9 +252,12 @@ class LangGraphReActTeam:
         builder.add_conditional_edges("act", after, {END: END, "next": "think"})
         return builder.compile()
 
-    # ------------------------------------------------------------------ graph
-
     def _build_graph(self) -> Any:
+        """
+        Build the parent graph: the supervisor node plus one subgraph node per worker.
+
+        :return: The compiled team graph
+        """
         builder = StateGraph(TeamState)
         builder.add_node("supervisor", self._supervisor)
         for agent in WORKERS:
@@ -216,10 +272,20 @@ class LangGraphReActTeam:
         return builder.compile()
 
     def mermaid(self) -> str:
-        """Mermaid source for the graph, worker subgraphs expanded."""
+        """
+        Draw the graph as Mermaid source, with worker subgraphs expanded.
+
+        :return: The Mermaid source
+        """
         return self.graph.get_graph(xray=1).draw_mermaid()
 
     def run(self, task: str = DEFAULT_TASK) -> AgentResult:
+        """
+        Run the team graph until the supervisor finishes or the step limit is hit.
+
+        :param task: The overall task for the team
+        :return: The result with map path, delegations and reviewer verdict
+        """
         # Every supervisor turn and every worker step is a graph step; leave headroom.
         limit = (self.max_delegations + 3) * (2 * self.worker_steps + 4)
         state: dict[str, Any] = {}

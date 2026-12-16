@@ -1,10 +1,3 @@
-"""Run the frameworks on the same task and compare them.
-
-Each framework gets its own LLM wrapper, so the call and token counts are per
-framework. Results go to ``agent_results/<timestamp>/``: ``metrics.json``, a
-metrics chart and a side-by-side image of the maps.
-"""
-
 from __future__ import annotations
 
 import json
@@ -86,13 +79,25 @@ def run_framework(
     echo: bool = True,
     model: str | None = None,
 ) -> dict[str, Any]:
-    """Run one framework and return its metrics record. Never raises."""
+    """
+    Run one framework with its own LLM wrapper and return its metrics record.
+
+    Errors are caught and recorded, so one failing framework does not stop a comparison.
+
+    :param key: Framework key in FRAMEWORKS
+    :param client: Anthropic client, or None to build one from the environment
+    :param toolkit: Census toolkit for the agent
+    :param log_dir: Folder for reasoning traces
+    :param echo: Whether to print each reasoning step
+    :param model: Model ID override
+    :return: The metrics record for the run
+    """
     llm = LLM(client=client, model=model)
     agent = FRAMEWORKS[key](llm=llm, toolkit=toolkit, log_dir=log_dir, echo=echo)
     start = time.perf_counter()
     try:
         record = agent.run().as_dict()
-    except Exception as exc:  # one failing framework must not sink the comparison
+    except Exception as exc:
         record = {
             "framework": agent.framework,
             "success": False,
@@ -117,7 +122,18 @@ def run_comparison(
     echo: bool = True,
     model: str | None = None,
 ) -> Path:
-    """Run each framework in ``keys`` (default: all) and save the results folder."""
+    """
+    Run each framework and save metrics.json and charts to a timestamped folder.
+
+    :param keys: Framework keys to run, defaults to all
+    :param results_dir: Folder for the results
+    :param client: Anthropic client, or None to build one from the environment
+    :param toolkit: Census toolkit for the agents
+    :param log_dir: Folder for reasoning traces
+    :param echo: Whether to print each reasoning step
+    :param model: Model ID override
+    :return: Path of the results folder
+    """
     folder = Path(results_dir) / datetime.now().strftime("%Y%m%d_%H%M%S")
     folder.mkdir(parents=True, exist_ok=True)
     records = []
@@ -134,7 +150,14 @@ def run_comparison(
 
 
 def load_latest(results_dir: str | Path = "agent_results") -> tuple[Path, list[dict[str, Any]]]:
-    folders = sorted(p for p in Path(results_dir).glob("*/metrics.json"))
+    """
+    Load the most recent saved comparison.
+
+    :param results_dir: Folder that holds the comparison results
+    :return: The results folder and its metrics records
+    :raises FileNotFoundError: when no saved comparison exists
+    """
+    folders = sorted(metrics_path for metrics_path in Path(results_dir).glob("*/metrics.json"))
     if not folders:
         raise FileNotFoundError(
             f"No saved comparison under {results_dir}/. Run a comparison first."
@@ -144,17 +167,23 @@ def load_latest(results_dir: str | Path = "agent_results") -> tuple[Path, list[d
 
 
 def report(records: list[dict[str, Any]]) -> str:
+    """
+    Format the metrics, failures and framework design as text tables.
+
+    :param records: Metrics records from a comparison
+    :return: The report text
+    """
     rows = [
         [
-            r["framework"],
-            "yes" if r.get("success") else "no",
-            r.get("seconds", ""),
-            r.get("llm_calls", ""),
-            r.get("input_tokens", ""),
-            r.get("output_tokens", ""),
-            r.get("reasoning_entries", ""),
+            record["framework"],
+            "yes" if record.get("success") else "no",
+            record.get("seconds", ""),
+            record.get("llm_calls", ""),
+            record.get("input_tokens", ""),
+            record.get("output_tokens", ""),
+            record.get("reasoning_entries", ""),
         ]
-        for r in records
+        for record in records
     ]
     metrics = tabulate(
         rows,
@@ -181,16 +210,22 @@ def report(records: list[dict[str, Any]]) -> str:
         tablefmt="github",
     )
     failures = [
-        f"- {r['framework']}: {(r.get('summary') or 'no map was produced')[:300]}"
-        for r in records
-        if not r.get("success")
+        f"- {record['framework']}: {(record.get('summary') or 'no map was produced')[:300]}"
+        for record in records
+        if not record.get("success")
     ]
     failed = "\n\nFailures:\n" + "\n".join(failures) if failures else ""
     return f"{metrics}{failed}\n\n{design}"
 
 
 def write_charts(records: list[dict[str, Any]], folder: Path) -> None:
-    names = [r["framework"] for r in records]
+    """
+    Save a metrics bar chart and a side-by-side image of the maps.
+
+    :param records: Metrics records from a comparison
+    :param folder: Folder to save the images in
+    """
+    names = [record["framework"] for record in records]
     fig = Figure(figsize=(14, 4))
     for i, (field, label) in enumerate(
         [
@@ -200,16 +235,16 @@ def write_charts(records: list[dict[str, Any]], folder: Path) -> None:
         ]
     ):
         ax = fig.add_subplot(1, 3, i + 1)
-        ax.bar(names, [r.get(field) or 0 for r in records], color="#4C72B0")
+        ax.bar(names, [record.get(field) or 0 for record in records], color="#4C72B0")
         ax.set_title(label)
         ax.tick_params(axis="x", rotation=20)
     fig.tight_layout()
     fig.savefig(folder / "metrics.png", dpi=120)
 
     maps = [
-        (r["framework"], r.get("key"), r["output_path"])
-        for r in records
-        if r.get("output_path") and Path(r["output_path"]).exists()
+        (record["framework"], record.get("key"), record["output_path"])
+        for record in records
+        if record.get("output_path") and Path(record["output_path"]).exists()
     ]
     if not maps:
         return

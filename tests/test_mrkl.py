@@ -8,6 +8,9 @@ STYLE = "colormap: YlOrRd\nscheme: quantiles\nclasses: 5\nlog_scale: no"
 
 
 def test_parse_route_keeps_first_occurrence_order():
+    """
+    Check that a route keeps known modules in first-occurrence order.
+    """
     text = (
         "1. data_acquisition\n2. data_processing\n3. **knowledge**\n4. visualization\n5. knowledge"
     )
@@ -37,10 +40,23 @@ def test_parse_route_keeps_first_occurrence_order():
     ],
 )
 def test_repair_route(route, expected):
+    """
+    Check that a route is repaired so the map modules run in order.
+
+    :param route: Route proposed by the router
+    :param expected: Repaired route
+    """
     assert repair_route(route) == expected
 
 
 def test_happy_path(make_llm, toolkit, tmp_path):
+    """
+    Check that a full run draws the map and grounds the knowledge module in the numbers.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    :param tmp_path: Temporary directory from pytest
+    """
     llm, client = make_llm(
         {
             "router": [
@@ -62,6 +78,12 @@ def test_happy_path(make_llm, toolkit, tmp_path):
 
 
 def test_router_mistake_is_repaired_symbolically(make_llm, toolkit):
+    """
+    Check that a route missing prerequisites is repaired without another LLM call.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
     llm, _ = make_llm(
         {
             "router": [text_response("1. visualization")],
@@ -75,7 +97,19 @@ def test_router_mistake_is_repaired_symbolically(make_llm, toolkit):
 
 
 def test_module_failure_stops_the_pipeline(make_llm, toolkit):
+    """
+    Check that a failing module stops the pipeline with no further LLM calls.
+
+    :param make_llm: Factory for an LLM backed by a scripted client
+    :param toolkit: Fake census toolkit
+    """
+
     def broken():
+        """
+        Fail as a timed-out boundary download would.
+
+        :raises TimeoutError: always
+        """
         raise TimeoutError("boundary download timed out")
 
     toolkit.fetch_boundaries = broken

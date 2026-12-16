@@ -1,9 +1,3 @@
-"""Shared fixtures: synthetic census data and a scripted stand-in for the Anthropic client.
-
-No test here touches the network. Maps are really rendered (into tmp_path), so the
-plotting path is exercised end to end.
-"""
-
 from __future__ import annotations
 
 import itertools
@@ -35,8 +29,13 @@ STATES = [
 
 
 def make_population() -> pd.DataFrame:
+    """
+    Build a synthetic population table for the test states.
+
+    :return: A DataFrame with state FIPS, name and population columns
+    """
     df = pd.DataFrame(
-        [(fips, name, pop) for _, fips, name, pop, _ in STATES],
+        [(fips, name, population) for _, fips, name, population, _ in STATES],
         columns=["state", "name", "population"],
     )
     df.attrs["source"] = "synthetic test data"
@@ -44,9 +43,14 @@ def make_population() -> pd.DataFrame:
 
 
 def make_boundaries() -> gpd.GeoDataFrame:
-    rows, x = [], -120.0
+    """
+    Build square synthetic state boundaries laid out side by side.
+
+    :return: A GeoDataFrame with state codes, names, land area and geometry
+    """
+    rows, left_edge = [], -120.0
     for code, fips, name, _, side in STATES:
-        geometry = box(x, 35.0, x + side, 35.0 + side)
+        geometry = box(left_edge, 35.0, left_edge + side, 35.0 + side)
         # ALAND in square metres; 1 degree here is treated as 100 km.
         rows.append(
             {
@@ -57,32 +61,53 @@ def make_boundaries() -> gpd.GeoDataFrame:
                 "geometry": geometry,
             }
         )
-        x += side + 0.5
+        left_edge += side + 0.5
     return gpd.GeoDataFrame(rows, crs="EPSG:4269")
 
 
 class FakeToolkit(CensusToolkit):
-    """The real toolkit with the two network calls replaced by synthetic data."""
+    """
+    The real census toolkit with the two network calls replaced by synthetic data.
+    """
 
     def __init__(self, output_dir: Path):
+        """
+        Initialize the toolkit and an empty record of fetches.
+
+        :param output_dir: Directory where maps and data are written
+        """
         super().__init__(output_dir=output_dir)
         self.fetches: list[str] = []
 
     def fetch_population(self) -> pd.DataFrame:
+        """
+        Record the fetch and return synthetic population data.
+
+        :return: The synthetic population DataFrame
+        """
         self.fetches.append("population")
         return make_population()
 
     def fetch_boundaries(self) -> gpd.GeoDataFrame:
+        """
+        Record the fetch and return synthetic state boundaries.
+
+        :return: The synthetic boundaries GeoDataFrame
+        """
         self.fetches.append("boundaries")
         return make_boundaries()
 
-
-# --------------------------------------------------------------------------- fake LLM
 
 _ids = itertools.count(1)
 
 
 def text_response(text: str) -> SimpleNamespace:
+    """
+    Build a fake model response that ends the turn with plain text.
+
+    :param text: Text of the reply
+    :return: A response object shaped like an Anthropic message
+    """
     return SimpleNamespace(
         content=[
             SimpleNamespace(type="thinking", thinking=""),
@@ -94,7 +119,13 @@ def text_response(text: str) -> SimpleNamespace:
 
 
 def tool_response(*calls: tuple[str, dict[str, Any]], text: str = "") -> SimpleNamespace:
-    """A response that calls one or more tools (several calls = parallel tool use)."""
+    """
+    Build a fake model response that calls one or more tools.
+
+    :param calls: Pairs of tool name and tool input; several pairs mean parallel tool use
+    :param text: Optional text sent before the tool calls
+    :return: A response object shaped like an Anthropic message
+    """
     content: list[Any] = []
     if text:
         content.append(SimpleNamespace(type="text", text=text))
@@ -110,14 +141,18 @@ def tool_response(*calls: tuple[str, dict[str, Any]], text: str = "") -> SimpleN
 
 
 class ScriptedClient:
-    """Stands in for ``anthropic.Anthropic``; replays queued responses.
-
-    ``routes`` maps a substring of the system prompt to a queue of responses, so each
-    agent in a multi-agent run draws from its own script. With one route keyed ``""``
-    every request draws from the same queue.
+    """
+    Stand-in for the Anthropic client that replays queued responses.
+    Routes map a substring of the system prompt to a queue of responses,
+    so each agent in a multi-agent run draws from its own script.
     """
 
     def __init__(self, routes: dict[str, list[Any]]):
+        """
+        Initialize the client with its response queues.
+
+        :param routes: Map of system prompt substring to a list of queued responses
+        """
         self.routes = {key: list(queue) for key, queue in routes.items()}
         self.requests: list[dict[str, Any]] = []
         create: Callable[..., Any] = self._create
@@ -125,6 +160,13 @@ class ScriptedClient:
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=create))
 
     def _create(self, **kwargs: Any) -> Any:
+        """
+        Record the request and return the next response for the matching route.
+
+        :param kwargs: Request arguments as sent to messages.create
+        :return: The next queued response
+        :raises AssertionError: when no route matches or its queue is empty
+        """
         # Snapshot the message list: agents keep appending to the same list object.
         self.requests.append({**kwargs, "messages": list(kwargs.get("messages", []))})
         system = kwargs.get("system", "")
@@ -136,17 +178,40 @@ class ScriptedClient:
         raise AssertionError(f"No script matches system prompt: {system[:80]!r}")
 
     def remaining(self) -> dict[str, int]:
+        """
+        Count the responses still queued on each route.
+
+        :return: Map of route to number of unused responses
+        """
         return {key: len(queue) for key, queue in self.routes.items() if queue}
 
 
 @pytest.fixture
 def toolkit(tmp_path: Path) -> FakeToolkit:
+    """
+    Provide a fake toolkit that writes into a temporary folder.
+
+    :param tmp_path: Temporary directory from pytest
+    :return: A FakeToolkit instance
+    """
     return FakeToolkit(tmp_path / "outputs")
 
 
 @pytest.fixture
 def make_llm() -> Callable[[dict[str, list[Any]]], tuple[LLM, ScriptedClient]]:
+    """
+    Provide a factory that builds an LLM backed by a scripted client.
+
+    :return: A function that takes routes and returns the LLM and its client
+    """
+
     def factory(routes: dict[str, list[Any]]) -> tuple[LLM, ScriptedClient]:
+        """
+        Build an LLM wrapper around a scripted client.
+
+        :param routes: Map of system prompt substring to a list of queued responses
+        :return: The LLM and the scripted client
+        """
         client = ScriptedClient(routes)
         return LLM(client=client, model="claude-opus-5-5"), client
 
@@ -155,11 +220,16 @@ def make_llm() -> Callable[[dict[str, list[Any]]], tuple[LLM, ScriptedClient]]:
 
 @pytest.fixture(autouse=True)
 def _no_real_credentials(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make sure no offline test can reach a real API with the developer's keys."""
+    """
+    Remove real API keys and .env loading from every offline test.
+
+    :param request: Pytest request for the current test
+    :param monkeypatch: Pytest fixture to patch the environment
+    """
     if request.node.get_closest_marker("live"):
         return
-    for var in ("ANTHROPIC_API_KEY", "CENSUS_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_EFFORT"):
-        monkeypatch.delenv(var, raising=False)
+    for env_var in ("ANTHROPIC_API_KEY", "CENSUS_API_KEY", "ANTHROPIC_MODEL", "ANTHROPIC_EFFORT"):
+        monkeypatch.delenv(env_var, raising=False)
     # A developer's .env must not leak keys back in.
-    monkeypatch.setattr("agent_frameworks.llm.load_dotenv", lambda *a, **k: None)
-    monkeypatch.setattr("agent_frameworks.__main__.load_dotenv", lambda *a, **k: None)
+    monkeypatch.setattr("agent_frameworks.llm.load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr("agent_frameworks.__main__.load_dotenv", lambda *args, **kwargs: None)
